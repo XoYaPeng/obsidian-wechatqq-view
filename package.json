@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-chat-view",
-	"version": "1.3.1",
+	"version": "0.1.0",
 	"description": "把 QQ/微信/Telegram 等聊天记录直接粘进代码块渲染成聊天气泡界面；在 obsidian-chat-view-qq 基础上增加了微信新版格式、表情/文件卡片、图片粘贴与尺寸等支持。",
 	"main": "main.js",
 	"repository": {
