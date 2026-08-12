@@ -439,13 +439,46 @@ export class Chat_wechat extends Chat {
   static readonly reg_wechat_msg_win = /^(.*?):$/ // 以前是 /^(.*?):*?$/，我也忘了 `*?` 表示的是什么了，先删了
   static readonly reg_wechat_msg_mac = /^(.*?)\s(\d+\/\d+\/\d+)\s(\d+:\d+)$/
   static readonly reg_wechat_msg = [Chat_wechat.reg_wechat_msg_win, Chat_wechat.reg_wechat_msg_mac]
+  // 新版微信（PC/移动）复制格式：发送者独占一行，下一行为日期行，如 `2026年08月09日 14:58`（秒可选）
+  static readonly reg_wechat_date_cn = /^\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}(:\d{2})?$/
+  // 文件/媒体类占位消息，如 `[文件] xxx.docx`、`[图片]`、`[视频]`
+  static readonly reg_wechat_filecard = /^\[(文件|图片|视频|语音|音乐|位置|链接|名片|转账|红包|收藏|聊天记录|动画表情|表情|小程序|视频通话|语音通话)\]\s*(.*)$/
+
+  // 判断 lines[index] 是否为「新版微信两行表头」的发送者行：当前行非空，且紧接的下一行是日期行
+  static isNewMsgHeader(lines: string[], index: number): boolean {
+    if (index < 0 || index >= lines.length) return false
+    const cur = (lines[index] ?? "").trim()
+    if (cur.length === 0) return false
+    const next = index + 1 < lines.length ? (lines[index + 1] ?? "").trim() : ""
+    return Chat_wechat.reg_wechat_date_cn.test(next)
+  }
+
+  // 内容为单行文件/媒体占位时，标记为卡片
+  applyFileCard(msgItem: MsgItem){
+    if (msgItem.content.length === 1) {
+      const m = msgItem.content[0].match(Chat_wechat.reg_wechat_filecard)
+      if (m) msgItem.fileCard = { kind: m[1], name: (m[2] || "").trim() }
+    }
+  }
+
+  // 局部宽度/最大高度样式（覆盖全局设置）
+  applyLocalStyle(){
+    let sytle_width = this.formatConfigs.get('width');
+    let style_max_height = this.formatConfigs.get('max-height');
+    let style_all = ''
+    if (sytle_width) style_all += (';width: ' +
+      (Number.isFinite(Number(sytle_width)) ? sytle_width+'px' : sytle_width))
+    if (style_max_height) style_all += (';max-height: ' +
+      (Number.isFinite(Number(style_max_height)) ? style_max_height+'px' : style_max_height))
+    if (style_all) this.el.setAttribute('style', style_all)
+  }
 
   // override render method
   render(){
     this.from = this.from ? this.from : "wechat"
     this.style = this.style ? this.style : "wechat"
 
-    let continuedCount = 0;
+    let lastSender = ""
     for (let index = 0; index < this.lines.length; index++) {
       let line = this.lines[index].trim()
       // 省略消息
@@ -453,7 +486,37 @@ export class Chat_wechat extends Chat {
         const delimiter = document.createElement('div'); this.el.appendChild(delimiter); delimiter.classList.add('delimiter');
         for (let i = 0; i < 3; i++) { const delimiter_sub = document.createElement('div'); delimiter.appendChild(delimiter_sub); delimiter_sub.classList.add('dot'); }
       }
-      // 对话消息
+      // 新版微信（两行表头）：发送者行 + 日期行
+      else if (Chat_wechat.isNewMsgHeader(this.lines, index)) {
+        let msgItem = new MsgItem(this)
+        msgItem.sender = line.replace(/[:：]\s*$/, "") // 去掉发送者名结尾可能出现的冒号（新版微信复制有时会带 `昵称:`）
+        msgItem.dateTime = this.lines[index + 1].trim()
+        msgItem.groupTitle = ""
+        msgItem.isContinued = lastSender.length > 0 && msgItem.sender === lastSender
+        lastSender = msgItem.sender
+        index++ // 跳过日期行
+
+        while(true){
+          if (index >= this.lines.length-1) break;
+          index++;
+          line = this.lines[index].trim().replace("&nbsp;", " ");
+          if (line.replace(/\s*/g,"")=="") { // 空行：若其后是新的一段消息则断句
+            if (this.lines.length > index+1) {
+              let nextContent = this.lines[index+1]
+              if (Chat_wechat.isNewMsgHeader(this.lines, index+1) || nextContent == '(...)')
+                break
+            }
+          }
+          msgItem.content.push(line);
+        }
+
+        this.applyFileCard(msgItem)
+        this.iconConfig(msgItem)
+        this.applyLocalStyle()
+        msgItem.isSelf = this.selfConfigs.includes(msgItem.sender)
+        msgItem.render()
+      }
+      // 旧版微信（单行表头）：`昵称:`(win) / `昵称 2022/11/17 21:07`(mac)
       else if (Chat_wechat.reg_wechat_msg[0].test(line) || Chat_wechat.reg_wechat_msg[1].test(line)) {
         let msgItem = new MsgItem(this)
 
@@ -462,13 +525,14 @@ export class Chat_wechat extends Chat {
           msgItem.dateTime = ""
         } else {
           msgItem.sender = line.match(Chat_wechat.reg_wechat_msg[1])[1]
-          msgItem.dateTime = line.match(Chat_wechat.reg_wechat_msg[1])[2] 
-            + " " 
+          msgItem.dateTime = line.match(Chat_wechat.reg_wechat_msg[1])[2]
+            + " "
             + line.match(Chat_wechat.reg_wechat_msg[1])[3]
         }
         msgItem.groupTitle = ""
-        msgItem.isContinued = index > 0 && line.charAt(0) === this.lines[index - 1].charAt(0);
-        
+        msgItem.isContinued = lastSender.length > 0 && msgItem.sender === lastSender
+        lastSender = msgItem.sender
+
         while(true){
           if (index >= this.lines.length-1) break;
           index++;
@@ -476,27 +540,17 @@ export class Chat_wechat extends Chat {
           if (line.replace(/\s*/g,"")=="") { // 如果空行，且下一行是是对话人，break。否则继续
             if (this.lines.length > index+1) {
               let nextContent = this.lines[index+1]
-              if (Chat_wechat.reg_wechat_msg[0].test(nextContent) || Chat_wechat.reg_wechat_msg[1].test(nextContent) || nextContent == '(...)')
+              if (Chat_wechat.isNewMsgHeader(this.lines, index+1) || Chat_wechat.reg_wechat_msg[0].test(nextContent) || Chat_wechat.reg_wechat_msg[1].test(nextContent) || nextContent == '(...)')
                 break
             }
           }
           msgItem.content.push(line);
         }
 
+        this.applyFileCard(msgItem)
         this.iconConfig(msgItem)
-      
-        // 该渲染项的设置，会覆盖全局设置
-        let sytle_width = this.formatConfigs.get('width');
-        let style_max_height = this.formatConfigs.get('max-height');
-        let style_all = ''
-        if (sytle_width) style_all += (';width: ' + 
-          (Number.isFinite(Number(sytle_width)) ? sytle_width+'px' : sytle_width))
-        if (style_max_height) style_all += (';max-height: ' +
-          (Number.isFinite(Number(style_max_height)) ? style_max_height+'px' : style_max_height))
-        if (style_all) this.el.setAttribute('Style', style_all)
-
+        this.applyLocalStyle()
         msgItem.isSelf = this.selfConfigs.includes(msgItem.sender)
-        
         msgItem.render()
       }
     }
@@ -585,6 +639,11 @@ export class Chat_auto extends Chat {
       else if (Chat_qq.reg_qq_msg.test(line)) {
         this.el.classList.add('block-language-chat-qq')
         return new Chat_qq(this.source, this.el, this._, this.main_this).render()
+      }
+      // 新版微信：当前非空行的下一行是日期行
+      else if (Chat_wechat.isNewMsgHeader(this.lines, index)) {
+        this.el.classList.add('block-language-chat-wechat')
+        return new Chat_wechat(this.source, this.el, this._, this.main_this).render()
       }
       else if (Chat_wechat.reg_wechat_msg[0].test(line) || Chat_wechat.reg_wechat_msg[1].test(line)) {
         this.el.classList.add('block-language-chat-wechat')

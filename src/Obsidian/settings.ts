@@ -7,6 +7,7 @@ export interface ChatPluginSettings {
 	chatQQandName: string,
 	width: string,
 	maxHeight: string,
+	imgMaxWidth: string,
 	isShowTime: boolean, // false的好处是渲染更真实、更简洁，true的好处是信息更多
 	isRenderMd: boolean,
 	isPcStyle: boolean,
@@ -18,6 +19,7 @@ export const DEFAULT_SETTINGS: ChatPluginSettings = {
 	chatQQandName: '',
 	width: '100%',
 	maxHeight: '1100',
+	imgMaxWidth: '240',
 	isShowTime: false,
 	isRenderMd: true,
 	isPcStyle: true,
@@ -42,26 +44,47 @@ export class ChatSettingTab extends PluginSettingTab {
 		// 创建一个新的设置项
 		new Setting(containerEl)
 		.setName('默认渲染宽度')
-		.setDesc('【重启插件生效】用于渲染记录，不填单位为px')
+		.setDesc('【实时生效】用于渲染记录，不填单位为px')
 		.addText(text => text
 			.setPlaceholder("例如：900")
 			.setValue(String(this.plugin.settings.width))
 			.onChange(async (value) => {
-				console.log('Secret: ' + value);
 				this.plugin.settings.width = value;
 				await this.plugin.saveSettings();
+				// 实时更新 CSS 变量，无需重启插件
+				if (value) document.documentElement.style.setProperty('--qq-width',
+					Number.isFinite(Number(value)) ? value+'px' : value)
+				else document.documentElement.style.removeProperty('--qq-width')
 			}));
 
 		new Setting(containerEl)
 		.setName('默认渲染最大高度')
-		.setDesc('【重启插件生效】用于渲染记录，超过后会变成滚动框，不填单位为px')
+		.setDesc('【实时生效】用于渲染记录，超过后会变成滚动框，不填单位为px')
 		.addText(text => text
 			.setPlaceholder("例如：1100")
 			.setValue(String(this.plugin.settings.maxHeight))
 			.onChange(async (value) => {
-				console.log('Secret: ' + value);
 				this.plugin.settings.maxHeight = value;
 				await this.plugin.saveSettings();
+				// 实时更新 CSS 变量，无需重启插件
+				if (value) document.documentElement.style.setProperty('--qq-max-height',
+					Number.isFinite(Number(value)) ? value+'px' : value)
+				else document.documentElement.style.removeProperty('--qq-max-height')
+			}));
+
+		new Setting(containerEl)
+		.setName('聊天图片最大宽度')
+		.setDesc('【实时生效】气泡里图片的最大宽度，不填单位为px；留空表示不限制。单张图想单独调大小可用 ![[图片|宽度]]')
+		.addText(text => text
+			.setPlaceholder("例如：240")
+			.setValue(String(this.plugin.settings.imgMaxWidth))
+			.onChange(async (value) => {
+				this.plugin.settings.imgMaxWidth = value;
+				await this.plugin.saveSettings();
+				// 实时更新 CSS 变量，无需重启插件
+				if (value) document.documentElement.style.setProperty('--qq-img-max-width',
+					Number.isFinite(Number(value)) ? value+'px' : value)
+				else document.documentElement.style.removeProperty('--qq-img-max-width')
 			}));
 		
 		new Setting(containerEl)

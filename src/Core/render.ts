@@ -16,6 +16,8 @@
  * 						(.chat-view-qq-message-msg)
  */
 
+import { replaceWechatEmoji, fileCardIcon } from "./wechatEmoji"
+
 export const render_setting: { // 需要初始化
   fn_renderMarkdown: any,
   registerContextMenu: any,
@@ -39,6 +41,7 @@ export class MsgItem {
   dateTime: string = ""							// 信息日期和时间
   isContinued: boolean = false			// 是否连发
   isSelf: boolean = false           // 是否自己
+  fileCard: { kind: string; name: string } | null = null // 文件/媒体卡片（如 [文件] xxx.docx）
 
   LStyle = ["qq", "wechat", "default"]
 
@@ -58,6 +61,11 @@ export class MsgItem {
   
     // 创建每条信息的根div
     const el: HTMLElement = this.block_this.el; el.classList.add(modeClass)
+    // 发送时间：作为居中分隔行显示在气泡上方（正常文档流，避免绝对定位遮挡/裁剪）
+    if (this.block_this.isShowTime && this.dateTime.length > 0) {
+      const timeSep = document.createElement('div'); el.appendChild(timeSep); timeSep.classList.add("chat-view-qq-time-sep");
+      timeSep.textContent = this.dateTime
+    }
     const bubble = document.createElement('div'); el.appendChild(bubble); bubble.classList.add("chat-view-bubble", `chat-view-align-${this.isSelf ? "right" : "left"}`, marginClass, colorConfigClass, /*widthClass,*/ modeClass)
 
     // 创建icon项
@@ -71,11 +79,6 @@ export class MsgItem {
     }
     // 创建消息项
     const div_msg = document.createElement('div'); bubble.appendChild(div_msg); div_msg.classList.add("chat-view-qq-msg")
-    // 发送时间
-    if (this.block_this.isShowTime && this.dateTime.length > 0) {
-      const p = document.createElement('p'); div_msg.appendChild(p); p.classList.add("chat-view-qq-dateTime");
-        p.textContent = this.dateTime
-    }
     // 发送附属信息
     {
       const div_title = document.createElement('div'); div_msg.appendChild(div_title); div_title.classList.add("chat-view-qq-title")
@@ -104,44 +107,83 @@ export class MsgItem {
       // 全部信息
       const messages_all = document.createElement('div'); pop.appendChild(messages_all); messages_all.classList.add("chat-view-qq-message-all", "word99")
 
+      // b0. 文件/媒体卡片渲染（微信 [文件]/[图片]/[视频] 等）
+      if (this.fileCard) {
+        // 只有这些类型的“名字”才有意义（真实文件名/标题）；图片/视频/语音等的名字是微信内部
+        // 缓存名(如 微信图片_xxx.dat)，没有展示价值，卡片只显示类型即可。
+        const NAME_KINDS = ["文件", "链接", "名片", "聊天记录", "小程序"]
+        const showName = NAME_KINDS.includes(this.fileCard.kind) && this.fileCard.name.length > 0
+
+        const card = document.createElement('div'); messages_all.appendChild(card); card.classList.add("chat-view-file-card")
+        const icon = document.createElement('div'); card.appendChild(icon); icon.classList.add("cvfc-icon"); icon.textContent = fileCardIcon(this.fileCard.kind)
+        const body = document.createElement('div'); card.appendChild(body); body.classList.add("cvfc-body")
+        const name = document.createElement('div'); body.appendChild(name); name.classList.add("cvfc-name")
+          name.textContent = showName ? this.fileCard.name : this.fileCard.kind
+        // 有真实文件名时，副标题再补一行类型；否则不重复显示类型
+        if (showName) {
+          const sub = document.createElement('div'); body.appendChild(sub); sub.classList.add("cvfc-sub"); sub.textContent = this.fileCard.kind
+        }
+        const div_tmp2 = document.createElement('div'); div_msg.appendChild(div_tmp2); div_tmp2.setAttribute('style', 'clear:both')
+        return
+      }
+
+      // 微信来源：把内置表情占位 [xxx] 转成 emoji（不影响 QQ 等其他来源）
+      const contentText: string = (this.block_this.from === 'wechat')
+        ? this.content.map((l: string) => replaceWechatEmoji(l)).join('\n')
+        : this.content.join('\n')
+
       // b1. md渲染
       if (render_setting.main_setting.isRenderMd) {
-        render_setting.fn_renderMarkdown(this.content.join('\n'), messages_all, this.block_this.ctx)
+        render_setting.fn_renderMarkdown(contentText, messages_all, this.block_this.ctx)
       }
-      // b2. 普通渲染
+      // b2. 普通渲染（也支持 ![[wikilink|尺寸]] 和 ![](url) 两种图片写法）
       else {
-        let qq_img_re = /!\[\]\((.*?[.jpg|.gif|.png|.webp])\)/
-        for (let j=0; j<this.content.length; j++) {
-          // 单行信息
-          let msg_line = this.content[j]
-          const message_line = document.createElement('div'); messages_all.appendChild(message_line); message_line.classList.add("chat-view-qq-message-line")
-          let msg_splits = msg_line.split(qq_img_re)
-          if (msg_splits.length % 2 == 0) console.warn('【可能产生的错误】正则split分割数复数');
-          for (let i=0; i<msg_splits.length; i++) {
-            // 分隔后的文字信息
-            if (i%2==0) {
-              const span = document.createElement('span'); message_line.appendChild(span); span.classList.add("chat-view-qq-message-text"); span.textContent = msg_splits[i]
-            }
-            // 分隔后的QQ图片/绝对路径图片信息
-            else if (/^file:\/\/\//.test(msg_splits[i])) {
-              const img = document.createElement('img'); message_line.appendChild(img); img.classList.add("chat-view-qq-message-msg"); img.setAttribute('src', msg_splits[i].replace("file:///", "app://local/"))
-            }
-            // 网址图片
-            else if(/^http/.test(msg_splits[i])) {
-              const img = document.createElement('img'); message_line.appendChild(img); img.classList.add("chat-view-qq-message-msg"); img.setAttribute('src', msg_splits[i])
-            }
-            // 分隔后的普通图片信息（相对路径）
-            else {
-              // this.app.vault.adapter.basePath // 可能报错，但能运行
-              // this.app.vault.getName()
-              let src = "app://local/"
-                +this.block_this.main_this.app.vault.adapter.basePath
-                +"/"
-                +this.block_this._.sourcePath.replace(/(\/(?!.*?\/).*?\.md$)/, "")
-                +"/"+msg_splits[i]
-              const img = document.createElement('img'); message_line.appendChild(img); img.classList.add("chat-view-qq-message-msg"); img.setAttribute('src', src)
+        const app = this.block_this.main_this?.app
+        const sourcePath: string = this.block_this._?.sourcePath ?? ""
+        const contentLines: string[] = (this.block_this.from === 'wechat')
+          ? this.content.map((l: string) => replaceWechatEmoji(l))
+          : this.content
+
+        // 生成图片元素：解析 vault 内文件 / file:// / http，并支持 |宽度 或 |宽x高
+        const makeImg = (rawLink: string, sizeSpec?: string): HTMLImageElement => {
+          const img = document.createElement('img'); img.classList.add("chat-view-qq-message-msg")
+          let src = rawLink
+          if (/^https?:\/\//i.test(rawLink)) src = rawLink
+          else if (/^file:\/\/\//i.test(rawLink)) src = rawLink.replace("file:///", "app://local/")
+          else {
+            const tfile = app?.metadataCache?.getFirstLinkpathDest?.(rawLink, sourcePath)
+            if (tfile && app?.vault?.getResourcePath) src = app.vault.getResourcePath(tfile)
+            else if (app?.vault?.adapter?.basePath) {
+              src = "app://local/" + app.vault.adapter.basePath + "/"
+                + sourcePath.replace(/(\/(?!.*?\/).*?\.md$)/, "") + "/" + rawLink
             }
           }
+          img.setAttribute('src', src)
+          if (sizeSpec) {
+            const mm = sizeSpec.match(/^(\d+)(?:x(\d+))?$/)
+            if (mm) { img.style.width = mm[1] + 'px'; img.style.maxWidth = 'none'; if (mm[2]) img.style.height = mm[2] + 'px' }
+          }
+          return img
+        }
+
+        const tokenRe = /!\[\[([^\]]+?)\]\]|!\[[^\]]*\]\(([^)]+)\)/g
+        for (let j = 0; j < contentLines.length; j++) {
+          const msg_line = contentLines[j]
+          const message_line = document.createElement('div'); messages_all.appendChild(message_line); message_line.classList.add("chat-view-qq-message-line")
+          const addText = (t: string) => { if (!t) return; const span = document.createElement('span'); message_line.appendChild(span); span.classList.add("chat-view-qq-message-text"); span.textContent = t }
+          let last = 0, m: RegExpExecArray | null
+          tokenRe.lastIndex = 0
+          while ((m = tokenRe.exec(msg_line)) !== null) {
+            if (m.index > last) addText(msg_line.slice(last, m.index))
+            if (m[1] != null) { // ![[linkpath|size]]
+              const parts = m[1].split('|').map((s) => s.trim())
+              message_line.appendChild(makeImg(parts[0], parts[1]))
+            } else { // ![alt](url)
+              message_line.appendChild(makeImg(m[2].trim()))
+            }
+            last = tokenRe.lastIndex
+          }
+          if (last < msg_line.length) addText(msg_line.slice(last))
         }
       }
       const div_tmp2 = document.createElement('div'); div_msg.appendChild(div_tmp2); div_tmp2.setAttribute('style', 'clear:both')

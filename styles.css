@@ -330,6 +330,17 @@ div.cv-note .chat-view-qq-message-all p:last-child, div.block-language-chat-qq .
   opacity: 0.7;
 }
 
+/* 居中时间分隔行（显示在气泡上方，正常文档流，不遮挡内容） */
+.chat-view-qq-time-sep {
+  clear: both;
+  text-align: center;
+  font-size: Max(12px, calc(var(--qq-font-size) - 2px));
+  color: var(--qq-text-color);
+  opacity: 0.55;
+  margin: 6px 0 2px 0;
+  padding-top: 6px;
+}
+
 .chat-view-qq-title {
   margin: 0;
   padding: 0;
@@ -343,10 +354,11 @@ div.cv-note .chat-view-qq-message-all p:last-child, div.block-language-chat-qq .
   position: absolute;
   width: 100%;
   bottom: 0;
-  height: Max(14px, calc(var(--qq-font-size) + 6px));
-  line-height: Max(14px, calc(var(--qq-font-size) + 6px));
+  height: Max(18px, calc(var(--qq-font-size) + 8px));
+  line-height: Max(16px, calc(var(--qq-font-size) + 4px));
   font-size: Max(14px, calc(var(--qq-font-size) - 1px));
-  padding-bottom: 0.15em;
+  box-sizing: content-box;
+  overflow: visible;
 }
 
 .chat-view-qq-title .chat-view-qq-titlesub p {
@@ -372,7 +384,9 @@ div.cv-note .chat-view-qq-message-all p:last-child, div.block-language-chat-qq .
 
 .chat-view-qq-title .chat-view-qq-titlesub .chat-view-qq-sender {
   margin: 0 0.2em;
-  overflow-x: hidden;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 
@@ -388,7 +402,7 @@ div.cv-note .chat-view-qq-message-all p:last-child, div.block-language-chat-qq .
 
 .chat-view-qq-msg > .pop {
   width: 100%;
-  margin-top: 1px;
+  margin-top: 9px;
 }
 
 .chat-view-align-left .chat-view-qq-msg, .chat-view-align-left .pop {
@@ -480,6 +494,16 @@ div.cv-note .chat-view-qq-message-all p:last-child, div.block-language-chat-qq .
   float: 0;
 }
 
+/* 聊天气泡内图片的最大宽度（在设置里可调；留空=不限制）
+   用高特异性选择器盖过 Obsidian 自带的 .image-embed img 等规则 */
+.cv-note .chat-view-qq-message-all img,
+.block-language-chat .chat-view-qq-message-all img,
+.block-language-chat-qq .chat-view-qq-message-all img,
+.block-language-chat-wechat .chat-view-qq-message-all img {
+  max-width: var(--qq-img-max-width, none);
+  height: auto;
+}
+
 /*.word99 {
 	width: {{ info.word99 }}px;
 }*/
@@ -566,4 +590,41 @@ div.chat-view-bubble-mode-wechat > .chat-view-bubble.chat-view-align-left .shape
   border-left: 6px solid transparent;
   border-top: 6px solid transparent;
   border-bottom: 6px solid transparent;
+}
+
+/* 文件/媒体卡片（微信 [文件]/[图片]/[视频] 等消息） */
+.chat-view-file-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 160px;
+  max-width: 240px;
+  padding: 8px 10px;
+  box-sizing: border-box;
+}
+
+.chat-view-file-card .cvfc-icon {
+  flex: 0 0 auto;
+  font-size: 28px;
+  line-height: 1;
+}
+
+.chat-view-file-card .cvfc-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.chat-view-file-card .cvfc-name {
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-view-file-card .cvfc-sub {
+  font-size: 11px;
+  opacity: 0.5;
+  margin-top: 2px;
 }

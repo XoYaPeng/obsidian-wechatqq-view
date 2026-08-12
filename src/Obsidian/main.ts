@@ -20,7 +20,7 @@ import { registerContextMenu } from "./contextMenu"
 
 export default class ChatViewPlugin extends Plugin {
 	settings: ChatPluginSettings; // 插件配置
-	
+
 	async onload(): Promise<void> {
 		// 插件配置
 		await this.loadSettings();
@@ -29,6 +29,8 @@ export default class ChatViewPlugin extends Plugin {
 			Number.isFinite(Number(this.settings.width)) ? this.settings.width+'px' : this.settings.width)
 		if (this.settings.maxHeight) document.documentElement.style.setProperty('--qq-max-height',
 			Number.isFinite(Number(this.settings.maxHeight)) ? this.settings.maxHeight+'px' : this.settings.maxHeight)
+		if (this.settings.imgMaxWidth) document.documentElement.style.setProperty('--qq-img-max-width',
+			Number.isFinite(Number(this.settings.imgMaxWidth)) ? this.settings.imgMaxWidth+'px' : this.settings.imgMaxWidth)
 
 		if (this.settings.isPcStyle) { document.body.classList.add('pc-chat') } // 电脑风格
 		else { document.body.classList.remove('pc-chat') } // 手机风格
@@ -75,6 +77,32 @@ export default class ChatViewPlugin extends Plugin {
 			new Chat_telegram(source, el, _, this).render()
 		});
 
+		// 粘贴图片自动替换 [图片] 占位（模式B：填入从上到下第一个未填的 [图片]）
+		this.registerEvent(this.app.workspace.on('editor-paste', (evt: ClipboardEvent, editor: any, info: any) => {
+			const dt = evt.clipboardData;
+			if (!dt) return;
+			// 同步：找出剪贴板里的图片文件
+			let imgFile: File | null = null;
+			for (const f of Array.from(dt.files || [])) { if (f.type && f.type.startsWith('image/')) { imgFile = f; break; } }
+			if (!imgFile && dt.items) {
+				for (let i = 0; i < dt.items.length; i++) {
+					const it = dt.items[i];
+					if (it.kind === 'file' && it.type.startsWith('image/')) { imgFile = it.getAsFile(); break; }
+				}
+			}
+			if (!imgFile) return; // 剪贴板无图片 → 交给 Obsidian 默认处理
+
+			// 光标在 chat 代码块内、或紧邻(上下一行/围栏行)某个有 [图片] 占位的 chat 块
+			const cursor = editor.getCursor();
+			const target = findChatBlockForPaste(editor, cursor.line);
+			if (!target) return; // 不在/不邻近 chat 代码块 → 默认处理
+
+			// 我们来处理这次粘贴（preventDefault 必须同步调用，早于任何 await）
+			evt.preventDefault();
+			const sourcePath: string = info?.file?.path ?? '';
+			handleChatImagePaste(this.app, editor, target.block, cursor, target.inside, imgFile, sourcePath)
+		}));
+
 		// Vault 是一个资源库，用于存储和管理文档和文件
 		/*new Notice(this.app.vault.getName()); // 这个是整个库的名字
 		console.log(this.app.vault.getFiles());*/
@@ -89,4 +117,123 @@ export default class ChatViewPlugin extends Plugin {
 	async saveSettings() {
 		await this.saveData(this.settings);
 	}
+}
+
+// ============ 粘贴图片自动替换 [图片] 占位（模式B） ============
+
+interface ChatBlock { startLine: number; endLine: number; openLine: number; closeLine: number } // 代码块正文起止行 + 围栏行
+
+// 找出文档里所有 chat 代码块（chat-wechat/chat-qq/chat/chat-tg）
+function findAllChatBlocks(editor: any): ChatBlock[] {
+  const fenceOpen = /^(\s*)(```+|~~~+)\s*([A-Za-z-]+)\s*$/
+  const fenceClose = /^(\s*)(```+|~~~+)\s*$/
+  const CHAT_LANGS = ['chat-wechat', 'chat-qq', 'chat', 'chat-tg']
+  const blocks: ChatBlock[] = []
+  const n = editor.lineCount()
+  let i = 0
+  while (i < n) {
+    const m = editor.getLine(i).match(fenceOpen)
+    if (m) {
+      const lang = m[3].toLowerCase()
+      let close = -1
+      for (let j = i + 1; j < n; j++) { if (fenceClose.test(editor.getLine(j))) { close = j; break } }
+      if (close < 0) close = n
+      if (CHAT_LANGS.includes(lang)) {
+        blocks.push({ openLine: i, closeLine: close, startLine: i + 1, endLine: close - 1 })
+      }
+      i = close + 1
+    } else i++
+  }
+  return blocks
+}
+
+// 粘贴时确定目标块：光标在块内(inside)、在围栏行上、或紧邻块的上/下一行都算命中。
+// 当有多种匹配时，优先“光标所在/紧邻且含未填 [图片] 占位”的块。
+function findChatBlockForPaste(editor: any, cursorLine: number): { block: ChatBlock; inside: boolean } | null {
+  const blocks = findAllChatBlocks(editor)
+  if (!blocks.length) return null
+  // 1) 光标就在某块内（含围栏行）
+  for (const b of blocks) {
+    if (cursorLine >= b.openLine && cursorLine <= b.closeLine) return { block: b, inside: true }
+  }
+  // 2) 光标紧邻某块（上一行或下一行）——渲染态下点在块外的相邻空行也能用
+  //    优先选“还有未填占位”的相邻块
+  const adjacent = blocks.filter((b) => cursorLine === b.openLine - 1 || cursorLine === b.closeLine + 1)
+  if (adjacent.length) {
+    const withHole = adjacent.find((b) => findFirstImagePlaceholder(editor, b) >= 0)
+    return { block: withHole || adjacent[0], inside: false }
+  }
+  return null
+}
+
+// 在代码块正文里，找“从上到下第一个未填的 [图片]/[视频]/[动画表情]... 占位行”
+const IMG_PLACEHOLDER_RE = /^\s*\[(图片|视频|动画表情|表情)\].*$/
+function findFirstImagePlaceholder(editor: any, block: ChatBlock): number {
+  for (let i = block.startLine; i <= block.endLine; i++) {
+    if (IMG_PLACEHOLDER_RE.test(editor.getLine(i))) return i
+  }
+  return -1
+}
+
+// 处理一次“往 chat 代码块粘贴图片”。inside 表示光标是否在块内。
+async function handleChatImagePaste(app: any, editor: any, block: ChatBlock, cursor: any, inside: boolean, file: File, sourcePath: string) {
+  try {
+    const ab = await file.arrayBuffer()
+    // 存进库（默认附件文件夹）
+    const ext = extFromMime(file.type)
+    const baseName = `chat-image-${nowStamp()}`
+    const path = await app.fileManager.getAvailablePathForAttachment(`${baseName}.${ext}`, sourcePath)
+    const tfile = await app.vault.createBinary(path, ab)
+    // 生成库内嵌入链接（尽量用 Obsidian 规范的相对/短链接）
+    const embed = app.fileManager.generateMarkdownLink(tfile, sourcePath, '', '') // 形如 ![[xxx.png]]
+    const embedText = embed.startsWith('!') ? embed : ('!' + embed)
+
+    // 模式B：优先替换第一个未填占位
+    const targetLine = findFirstImagePlaceholder(editor, block)
+    if (targetLine >= 0) {
+      editor.replaceRange(embedText, { line: targetLine, ch: 0 }, { line: targetLine, ch: editor.getLine(targetLine).length })
+      const remain = countRemainingPlaceholders(editor, block, targetLine)
+      new Notice(remain > 0 ? `图片已插入，还剩 ${remain} 个 [图片] 占位未填` : '图片已插入（占位已全部填完）')
+      return
+    }
+    // 没有占位可填：块内→光标处插入；块外相邻→追加到块末尾
+    if (inside) {
+      editor.replaceRange(embedText + '\n', { line: cursor.line, ch: 0 })
+    } else {
+      const insertLine = block.endLine
+      const tail = editor.getLine(insertLine)
+      editor.replaceRange((tail.length ? '\n' : '') + embedText, { line: insertLine, ch: tail.length })
+    }
+    new Notice('未找到 [图片] 占位，已插入图片')
+  } catch (e: any) {
+    new Notice('插入图片失败：' + (e?.message || e))
+    console.error('chat 粘贴图片失败：', e)
+  }
+}
+
+function countRemainingPlaceholders(editor: any, block: ChatBlock, afterLine: number): number {
+  let n = 0
+  for (let i = block.startLine; i <= block.endLine; i++) {
+    if (i === afterLine) continue
+    if (IMG_PLACEHOLDER_RE.test(editor.getLine(i))) n++
+  }
+  return n
+}
+
+function extFromMime(mime: string): string {
+  const m = (mime || '').toLowerCase()
+  if (m.includes('png')) return 'png'
+  if (m.includes('jpeg') || m.includes('jpg')) return 'jpg'
+  if (m.includes('gif')) return 'gif'
+  if (m.includes('webp')) return 'webp'
+  if (m.includes('bmp')) return 'bmp'
+  if (m.includes('svg')) return 'svg'
+  return 'png'
+}
+
+// 时间戳（避免文件名冲突）
+function nowStamp(): string {
+  const d = new Date()
+  const p = (n: number, w = 2) => String(n).padStart(w, '0')
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${p(d.getMilliseconds(), 3)}`
 }
