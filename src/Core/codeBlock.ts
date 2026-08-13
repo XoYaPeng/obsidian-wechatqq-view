@@ -455,11 +455,20 @@ export class Chat_wechat extends Chat {
 
   // 内容为单行文件/媒体占位时，标记为卡片
   applyFileCard(msgItem: MsgItem){
-    const contentLines = msgItem.content.filter((line) => line.trim().length > 0)
-    if (contentLines.length === 1) {
-      const m = contentLines[0].match(Chat_wechat.reg_wechat_filecard)
-      if (m) msgItem.fileCard = { kind: m[1], name: (m[2] || "").trim() }
+    // 取唯一的非空内容行，并记住它在 content 里的下标（用于回推源码行号）
+    let only = -1
+    for (let i = 0; i < msgItem.content.length; i++) {
+      if (msgItem.content[i].trim().length === 0) continue
+      if (only >= 0) return // 多于一行，不是卡片
+      only = i
     }
+    if (only < 0) return
+
+    const m = msgItem.content[only].match(Chat_wechat.reg_wechat_filecard)
+    if (!m) return
+    msgItem.fileCard = { kind: m[1], name: (m[2] || "").trim() }
+    // content 是按行连续 push 的，所以 content[i] 对应 lines[contentStartIndex + i]
+    if (msgItem.contentStartIndex >= 0) msgItem.fileCardLine = msgItem.contentStartIndex + only
   }
 
   // 局部宽度/最大高度样式（覆盖全局设置）
@@ -496,6 +505,7 @@ export class Chat_wechat extends Chat {
         msgItem.isContinued = lastSender.length > 0 && msgItem.sender === lastSender
         lastSender = msgItem.sender
         index++ // 跳过日期行
+        msgItem.contentStartIndex = index + 1 // 正文从下一行开始（供右键精准替换占位定位用）
 
         while(true){
           if (index >= this.lines.length-1) break;
@@ -533,6 +543,7 @@ export class Chat_wechat extends Chat {
         msgItem.groupTitle = ""
         msgItem.isContinued = lastSender.length > 0 && msgItem.sender === lastSender
         lastSender = msgItem.sender
+        msgItem.contentStartIndex = index + 1 // content[0] 来自表头的下一行
 
         while(true){
           if (index >= this.lines.length-1) break;

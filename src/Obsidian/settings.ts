@@ -13,78 +13,140 @@ export interface ChatPluginSettings {
 	isPcStyle: boolean,
 }
 
-/**
- * 把用户填的值转成 CSS 值。
- * - 纯数字 → px
- * - 百分比 → calc(var(--qq-block-w) * 系数)，--qq-block-w 由 observeBlockWidth 写成实际像素宽度。
- *   这里不用 cqi：容器单位要求祖先上有 container-type，一旦漏配就静默退化成视口宽度，
- *   表现为“设置完全没反应”，很难排查。
- * - 其它（如 30em、10vw）原样透传
- */
-export const imageMaxWidthCssValue = (value: string): string => {
-	const normalized = value.trim()
-	const percent = normalized.match(/^(\d+(?:\.\d+)?)%$/)
-	if (percent) return `calc(var(--qq-block-w, 100%) * ${Number(percent[1]) / 100})`
-	return Number.isFinite(Number(normalized)) ? normalized + 'px' : normalized
-}
-
-/**
- * 应用「聊天图片最大宽度」。
+/* ========== 「聊天图片最大宽度」 ==========
  *
- * 两个刻意的设计：
- * 1. 用 JS 注入 <style> 而不是写进 styles.css —— styles.css 是另一个构建产物，
- *    用户只更新 main.js 时会出现“设置无效”的假象；
- * 2. 只用 .chat-view-qq-message-all 定位，不再叠 .block-language-chat* 前缀 ——
- *    这个类名是本插件独有的，气泡外的内容（含头像 .chat-view-qq-icon img）都不受影响，
- *    同时避免了“代码块类名没枚举全就匹配不上”的问题。
+ * 实现方式：由 JS 量出代码块宽度，算成具体值直接写进图片的行内 max-width。
+ *
+ * 为什么不用注入 <style> + CSS 选择器（前几版的做法，实时预览下反复失效）：
+ * - 实时预览把代码块渲染在 CodeMirror 的 widget 里，DOM 会被重建、搬迁，
+ *   靠 CSS 变量继承（--qq-block-w）传宽度不可靠；
+ * - 实时预览下 Obsidian 会给 img 补上 width/height 属性（按图片原始尺寸，避免加载时
+ *   布局跳动），阅读视图不加。任何依赖 [width] 属性的选择器（无论是 :not([width])
+ *   还是 [width]）在两种模式下的行为都不一致，正是“阅读视图正常、实时预览无效”的根源。
+ * 行内样式两种模式共用同一条代码路径，不受上面两点影响。
  */
-export const applyImgMaxWidth = (value: string): void => {
-	const STYLE_ID = 'qq-chat-view-img-max-width'
-	let styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement | null
-	if (!styleEl) {
-		styleEl = document.createElement('style')
-		styleEl.id = STYLE_ID
-		document.head.appendChild(styleEl)
+
+type ImgMaxWidth =
+	| { kind: 'none' }
+	| { kind: 'percent', ratio: number }  // 相对代码块宽度
+	| { kind: 'css', value: string }      // 直接可用的 CSS 长度，如 240px / 30em
+
+/**
+ * 解析用户填的值：纯数字 → px，百分比 → 相对代码块宽度的比例，其它（30em、10vw）原样透传，
+ * 留空 → 不限制。
+ */
+export const parseImgMaxWidth = (raw: string | undefined | null): ImgMaxWidth => {
+	const value = (raw ?? '').trim()
+	if (!value) return { kind: 'none' }
+	const percent = value.match(/^(\d+(?:\.\d+)?)%$/)
+	if (percent) return { kind: 'percent', ratio: Number(percent[1]) / 100 }
+	return { kind: 'css', value: Number.isFinite(Number(value)) ? value + 'px' : value }
+}
+
+let currentImgMaxWidth: ImgMaxWidth = { kind: 'none' }
+
+// 已渲染的聊天代码块。块从文档里移除后这里会留下失效引用，用 WeakRef 之外的简单办法：
+// 每次遍历时顺手剔除已脱离文档的元素。
+const chatBlocks = new Set<HTMLElement>()
+
+let blockResizeObserver: ResizeObserver | null = null
+let blockMutationObserver: MutationObserver | null = null
+
+/** 单图是否已显式指定尺寸（这类图不受全局上限约束） */
+const hasExplicitSize = (img: HTMLElement): boolean => {
+	// 本插件普通渲染路径按 ![[图片|宽x高]] 设过尺寸时打的标记（见 src/Core/render.ts）
+	if (img.classList.contains('qq-img-sized')) return true
+	// md 渲染路径：Obsidian 把 ![[图片|宽x高]] 的尺寸放在内嵌包裹层的 width 属性上。
+	// 注意只认包裹层，不认 img 自己的 width 属性（那个实时预览下总会有）。
+	return img.closest('.internal-embed[width], .image-embed[width]') !== null
+}
+
+/** 给单个聊天块内的图片写上（或清除）行内 max-width */
+const sizeImagesIn = (block: HTMLElement): void => {
+	const containers = block.querySelectorAll<HTMLElement>('.chat-view-qq-message-all')
+	if (containers.length === 0) return
+
+	let cssValue: string | null = null
+	if (currentImgMaxWidth.kind === 'css') cssValue = currentImgMaxWidth.value
+	else if (currentImgMaxWidth.kind === 'percent') {
+		// 用代码块自身的宽度作基准。实时预览下块可能还没布局完（宽度为 0），
+		// 这时先跳过，ResizeObserver 拿到非零宽度后会再来一次。
+		const width = block.clientWidth || block.getBoundingClientRect().width
+		if (width > 0) cssValue = Math.round(width * currentImgMaxWidth.ratio) + 'px'
 	}
 
-	const normalized = (value ?? '').trim()
-	if (!normalized) { styleEl.textContent = ''; return } // 留空 = 不限制
+	containers.forEach((container) => {
+		container.querySelectorAll('img').forEach((img) => {
+			if (cssValue === null || hasExplicitSize(img)) {
+				img.style.removeProperty('max-width')
+				img.style.removeProperty('height')
+				return
+			}
+			img.style.setProperty('max-width', cssValue, 'important')
+			img.style.setProperty('height', 'auto', 'important')
+		})
+	})
+}
 
-	const cssValue = imageMaxWidthCssValue(normalized)
-	// 用 :not([width]) 排除单图显式指定尺寸的情况：
-	// Obsidian 渲染 ![[图片|380x196]] 时会给 img / .image-embed 打上 width 属性，
-	// 这类图按用户写的尺寸走，不受全局上限约束。
-	// 同时限制图片本身和 Obsidian 的内嵌包裹层（.image-embed / .internal-embed）。
-	styleEl.textContent = `.chat-view-qq-message-all img:not([width]),
-.chat-view-qq-message-all .image-embed:not([width]),
-.chat-view-qq-message-all .internal-embed:not([width]) {
-	max-width: ${cssValue} !important;
-	height: auto !important;
-}`
+/** 重新应用到所有已渲染的聊天块（设置项改动时调用） */
+const restyleAllBlocks = (): void => {
+	chatBlocks.forEach((block) => {
+		if (!block.isConnected) { chatBlocks.delete(block); return }
+		sizeImagesIn(block)
+	})
+}
+
+/** 设置项变化 / 插件启动时应用 */
+export const applyImgMaxWidth = (value: string): void => {
+	currentImgMaxWidth = parseImgMaxWidth(value)
+	restyleAllBlocks()
 }
 
 /**
- * 把聊天代码块的实际宽度写进 --qq-block-w，供上面的 calc() 使用。
- * 所有代码块共用一个 ResizeObserver，块被移除时浏览器会自动停止观察。
+ * 登记一个刚渲染好的聊天代码块：立即上一次尺寸，并持续跟进两件事 ——
+ * 块宽度变化（改百分比基准）、块内 DOM 变化（md 渲染是异步的，图片往后才插进来）。
  */
-let blockWidthObserver: ResizeObserver | null = null
+export const registerChatBlockImgSize = (block: HTMLElement): void => {
+	chatBlocks.add(block)
 
-export const observeBlockWidth = (el: HTMLElement): void => {
-	if (typeof ResizeObserver === 'undefined') return
-	if (!blockWidthObserver) {
-		blockWidthObserver = new ResizeObserver((entries) => {
-			for (const entry of entries) {
-				const width = entry.contentRect.width
-				if (width > 0) (entry.target as HTMLElement).style.setProperty('--qq-block-w', width + 'px')
-			}
-		})
+	if (typeof ResizeObserver !== 'undefined') {
+		if (!blockResizeObserver) {
+			blockResizeObserver = new ResizeObserver((entries) => {
+				for (const entry of entries) sizeImagesIn(entry.target as HTMLElement)
+			})
+		}
+		blockResizeObserver.observe(block)
 	}
-	blockWidthObserver.observe(el)
+
+	if (typeof MutationObserver !== 'undefined') {
+		if (!blockMutationObserver) {
+			// 只看 childList：避免自己写 style 属性又触发回调造成死循环
+			blockMutationObserver = new MutationObserver((mutations) => {
+				const dirty = new Set<HTMLElement>()
+				for (const m of mutations) {
+					const block = (m.target as HTMLElement).closest?.('.chat-view-qq-block') as HTMLElement | null
+					if (block) dirty.add(block)
+				}
+				dirty.forEach(sizeImagesIn)
+			})
+		}
+		// 给块打个可回溯的类名，好在回调里从变化节点找回所属的块
+		block.classList.add('chat-view-qq-block')
+		blockMutationObserver.observe(block, { childList: true, subtree: true })
+	}
+
+	sizeImagesIn(block)
 }
 
-export const disconnectBlockWidthObserver = (): void => {
-	blockWidthObserver?.disconnect()
-	blockWidthObserver = null
+/** 插件卸载时清理：断开监听并撤掉写进 DOM 的行内样式 */
+export const cleanupImgMaxWidth = (): void => {
+	blockResizeObserver?.disconnect(); blockResizeObserver = null
+	blockMutationObserver?.disconnect(); blockMutationObserver = null
+	currentImgMaxWidth = { kind: 'none' }
+	restyleAllBlocks()
+	chatBlocks.clear()
+	// 兼容旧版本：早先的实现往 <head> 注入过一个 <style>
+	document.getElementById('qq-chat-view-img-max-width')?.remove()
 }
 
 // 设置内容的默认值，这是一个类似枚举的东西

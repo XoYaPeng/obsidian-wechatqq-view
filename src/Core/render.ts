@@ -42,6 +42,8 @@ export class MsgItem {
   isContinued: boolean = false			// 是否连发
   isSelf: boolean = false           // 是否自己
   fileCard: { kind: string; name: string } | null = null // 文件/媒体卡片（如 [文件] xxx.docx）
+  contentStartIndex: number = -1    // content[0] 对应源码（block_this.lines）里的行下标
+  fileCardLine: number = -1         // 占位行在源码里的行下标（供右键精准替换该占位用）
 
   LStyle = ["qq", "wechat", "default"]
 
@@ -115,6 +117,14 @@ export class MsgItem {
         const showName = NAME_KINDS.includes(this.fileCard.kind) && this.fileCard.name.length > 0
 
         const card = document.createElement('div'); messages_all.appendChild(card); card.classList.add("chat-view-file-card")
+        // 可替换的图片类占位：记下它在源码里的行号，右键菜单据此精准替换「这一个」占位
+        // （见 src/Obsidian/contextMenu.ts）。同时打上标记类，让它看起来可点、且尺寸更大好命中。
+        const PASTEABLE_KINDS = ["图片", "视频", "动画表情", "表情"]
+        if (PASTEABLE_KINDS.includes(this.fileCard.kind) && this.fileCardLine >= 0) {
+          card.classList.add("cvfc-pasteable")
+          card.dataset.qqPlaceholderLine = String(this.fileCardLine)
+          card.setAttribute("title", `右键此处可直接粘贴图片替换这个 [${this.fileCard.kind}] 占位`)
+        }
         const icon = document.createElement('div'); card.appendChild(icon); icon.classList.add("cvfc-icon"); icon.textContent = fileCardIcon(this.fileCard.kind)
         const body = document.createElement('div'); card.appendChild(body); body.classList.add("cvfc-body")
         const name = document.createElement('div'); body.appendChild(name); name.classList.add("cvfc-name")
@@ -164,7 +174,8 @@ export class MsgItem {
             if (mm) {
               // 单图显式指定的尺寸要盖过「聊天图片最大宽度」全局上限（那条规则带 !important），
               // 所以这里也用 important，并解除 max-width 限制。
-              img.setAttribute('width', mm[1]) // 同时打上 width 属性，让全局规则的 :not([width]) 跳过它
+              img.classList.add('qq-img-sized') // 打上标记类，让全局上限规则跳过它
+              img.setAttribute('width', mm[1])
               img.style.setProperty('width', mm[1] + 'px', 'important')
               img.style.setProperty('max-width', 'none', 'important')
               if (mm[2]) img.style.setProperty('height', mm[2] + 'px', 'important')

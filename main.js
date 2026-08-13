@@ -1087,49 +1087,92 @@ var import_obsidian4 = require("obsidian");
 
 // src/Obsidian/settings.ts
 var import_obsidian = require("obsidian");
-var imageMaxWidthCssValue = (value) => {
-  const normalized = value.trim();
-  const percent = normalized.match(/^(\d+(?:\.\d+)?)%$/);
-  if (percent) return `calc(var(--qq-block-w, 100%) * ${Number(percent[1]) / 100})`;
-  return Number.isFinite(Number(normalized)) ? normalized + "px" : normalized;
+var parseImgMaxWidth = (raw) => {
+  const value = (raw != null ? raw : "").trim();
+  if (!value) return { kind: "none" };
+  const percent = value.match(/^(\d+(?:\.\d+)?)%$/);
+  if (percent) return { kind: "percent", ratio: Number(percent[1]) / 100 };
+  return { kind: "css", value: Number.isFinite(Number(value)) ? value + "px" : value };
+};
+var currentImgMaxWidth = { kind: "none" };
+var chatBlocks = /* @__PURE__ */ new Set();
+var blockResizeObserver = null;
+var blockMutationObserver = null;
+var hasExplicitSize = (img) => {
+  if (img.classList.contains("qq-img-sized")) return true;
+  return img.closest(".internal-embed[width], .image-embed[width]") !== null;
+};
+var sizeImagesIn = (block) => {
+  const containers = block.querySelectorAll(".chat-view-qq-message-all");
+  if (containers.length === 0) return;
+  let cssValue = null;
+  if (currentImgMaxWidth.kind === "css") cssValue = currentImgMaxWidth.value;
+  else if (currentImgMaxWidth.kind === "percent") {
+    const width = block.clientWidth || block.getBoundingClientRect().width;
+    if (width > 0) cssValue = Math.round(width * currentImgMaxWidth.ratio) + "px";
+  }
+  containers.forEach((container) => {
+    container.querySelectorAll("img").forEach((img) => {
+      if (cssValue === null || hasExplicitSize(img)) {
+        img.style.removeProperty("max-width");
+        img.style.removeProperty("height");
+        return;
+      }
+      img.style.setProperty("max-width", cssValue, "important");
+      img.style.setProperty("height", "auto", "important");
+    });
+  });
+};
+var restyleAllBlocks = () => {
+  chatBlocks.forEach((block) => {
+    if (!block.isConnected) {
+      chatBlocks.delete(block);
+      return;
+    }
+    sizeImagesIn(block);
+  });
 };
 var applyImgMaxWidth = (value) => {
-  const STYLE_ID = "qq-chat-view-img-max-width";
-  let styleEl = document.getElementById(STYLE_ID);
-  if (!styleEl) {
-    styleEl = document.createElement("style");
-    styleEl.id = STYLE_ID;
-    document.head.appendChild(styleEl);
-  }
-  const normalized = (value != null ? value : "").trim();
-  if (!normalized) {
-    styleEl.textContent = "";
-    return;
-  }
-  const cssValue = imageMaxWidthCssValue(normalized);
-  styleEl.textContent = `.chat-view-qq-message-all img:not([width]),
-.chat-view-qq-message-all .image-embed:not([width]),
-.chat-view-qq-message-all .internal-embed:not([width]) {
-	max-width: ${cssValue} !important;
-	height: auto !important;
-}`;
+  currentImgMaxWidth = parseImgMaxWidth(value);
+  restyleAllBlocks();
 };
-var blockWidthObserver = null;
-var observeBlockWidth = (el) => {
-  if (typeof ResizeObserver === "undefined") return;
-  if (!blockWidthObserver) {
-    blockWidthObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const width = entry.contentRect.width;
-        if (width > 0) entry.target.style.setProperty("--qq-block-w", width + "px");
-      }
-    });
+var registerChatBlockImgSize = (block) => {
+  chatBlocks.add(block);
+  if (typeof ResizeObserver !== "undefined") {
+    if (!blockResizeObserver) {
+      blockResizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) sizeImagesIn(entry.target);
+      });
+    }
+    blockResizeObserver.observe(block);
   }
-  blockWidthObserver.observe(el);
+  if (typeof MutationObserver !== "undefined") {
+    if (!blockMutationObserver) {
+      blockMutationObserver = new MutationObserver((mutations) => {
+        var _a, _b;
+        const dirty = /* @__PURE__ */ new Set();
+        for (const m of mutations) {
+          const block2 = (_b = (_a = m.target).closest) == null ? void 0 : _b.call(_a, ".chat-view-qq-block");
+          if (block2) dirty.add(block2);
+        }
+        dirty.forEach(sizeImagesIn);
+      });
+    }
+    block.classList.add("chat-view-qq-block");
+    blockMutationObserver.observe(block, { childList: true, subtree: true });
+  }
+  sizeImagesIn(block);
 };
-var disconnectBlockWidthObserver = () => {
-  blockWidthObserver == null ? void 0 : blockWidthObserver.disconnect();
-  blockWidthObserver = null;
+var cleanupImgMaxWidth = () => {
+  var _a;
+  blockResizeObserver == null ? void 0 : blockResizeObserver.disconnect();
+  blockResizeObserver = null;
+  blockMutationObserver == null ? void 0 : blockMutationObserver.disconnect();
+  blockMutationObserver = null;
+  currentImgMaxWidth = { kind: "none" };
+  restyleAllBlocks();
+  chatBlocks.clear();
+  (_a = document.getElementById("qq-chat-view-img-max-width")) == null ? void 0 : _a.remove();
 };
 var DEFAULT_SETTINGS = {
   chatSelfName: "\u6211, me, Q, user",
@@ -1390,6 +1433,10 @@ var MsgItem = class {
     // 是否自己
     this.fileCard = null;
     // 文件/媒体卡片（如 [文件] xxx.docx）
+    this.contentStartIndex = -1;
+    // content[0] 对应源码（block_this.lines）里的行下标
+    this.fileCardLine = -1;
+    // 占位行在源码里的行下标（供右键精准替换该占位用）
     this.LStyle = ["qq", "wechat", "default"];
     this.block_this = block_this;
   }
@@ -1484,6 +1531,12 @@ var MsgItem = class {
         const card = document.createElement("div");
         messages_all.appendChild(card);
         card.classList.add("chat-view-file-card");
+        const PASTEABLE_KINDS = ["\u56FE\u7247", "\u89C6\u9891", "\u52A8\u753B\u8868\u60C5", "\u8868\u60C5"];
+        if (PASTEABLE_KINDS.includes(this.fileCard.kind) && this.fileCardLine >= 0) {
+          card.classList.add("cvfc-pasteable");
+          card.dataset.qqPlaceholderLine = String(this.fileCardLine);
+          card.setAttribute("title", `\u53F3\u952E\u6B64\u5904\u53EF\u76F4\u63A5\u7C98\u8D34\u56FE\u7247\u66FF\u6362\u8FD9\u4E2A [${this.fileCard.kind}] \u5360\u4F4D`);
+        }
         const icon = document.createElement("div");
         card.appendChild(icon);
         icon.classList.add("cvfc-icon");
@@ -1531,6 +1584,7 @@ var MsgItem = class {
           if (sizeSpec) {
             const mm = sizeSpec.match(/^(\d+)(?:x(\d+))?$/);
             if (mm) {
+              img.classList.add("qq-img-sized");
               img.setAttribute("width", mm[1]);
               img.style.setProperty("width", mm[1] + "px", "important");
               img.style.setProperty("max-width", "none", "important");
@@ -1990,11 +2044,17 @@ var _Chat_wechat = class _Chat_wechat extends Chat {
   }
   // 内容为单行文件/媒体占位时，标记为卡片
   applyFileCard(msgItem) {
-    const contentLines = msgItem.content.filter((line) => line.trim().length > 0);
-    if (contentLines.length === 1) {
-      const m = contentLines[0].match(_Chat_wechat.reg_wechat_filecard);
-      if (m) msgItem.fileCard = { kind: m[1], name: (m[2] || "").trim() };
+    let only = -1;
+    for (let i = 0; i < msgItem.content.length; i++) {
+      if (msgItem.content[i].trim().length === 0) continue;
+      if (only >= 0) return;
+      only = i;
     }
+    if (only < 0) return;
+    const m = msgItem.content[only].match(_Chat_wechat.reg_wechat_filecard);
+    if (!m) return;
+    msgItem.fileCard = { kind: m[1], name: (m[2] || "").trim() };
+    if (msgItem.contentStartIndex >= 0) msgItem.fileCardLine = msgItem.contentStartIndex + only;
   }
   // 局部宽度/最大高度样式（覆盖全局设置）
   applyLocalStyle() {
@@ -2029,6 +2089,7 @@ var _Chat_wechat = class _Chat_wechat extends Chat {
         msgItem.isContinued = lastSender.length > 0 && msgItem.sender === lastSender;
         lastSender = msgItem.sender;
         index++;
+        msgItem.contentStartIndex = index + 1;
         while (true) {
           if (index >= this.lines.length - 1) break;
           index++;
@@ -2059,6 +2120,7 @@ var _Chat_wechat = class _Chat_wechat extends Chat {
         msgItem.groupTitle = "";
         msgItem.isContinued = lastSender.length > 0 && msgItem.sender === lastSender;
         lastSender = msgItem.sender;
+        msgItem.contentStartIndex = index + 1;
         while (true) {
           if (index >= this.lines.length - 1) break;
           index++;
@@ -2180,14 +2242,30 @@ var domtoimage = require_dom_to_image();
 function registerContextMenu(codeBlock_this) {
   let main_this = codeBlock_this.main_this;
   let el = codeBlock_this.el;
+  el.classList.add("cv-chat-block-root");
+  el.__cvChatBlock = codeBlock_this;
+  ensureHoverPasteListener();
   el.oncontextmenu = (e) => {
+    var _a, _b, _c;
     e.preventDefault();
+    const card = (_b = (_a = e.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, ".cvfc-pasteable");
+    const targetLine = (_c = card == null ? void 0 : card.dataset) == null ? void 0 : _c.qqPlaceholderLine;
+    const hitLine = targetLine != null ? Number(targetLine) : -1;
     let menu = new import_obsidian2.Menu();
+    if (hitLine >= 0) {
+      menu.addItem((item) => {
+        const itemDom = item.dom;
+        itemDom.addClass("type-enhance-menu");
+        item.setTitle("\u7C98\u8D34\u5A92\u4F53\u66FF\u6362\u6B64\u5360\u4F4D").setIcon("file-plus").onClick(() => {
+          tryPasteOrArm(codeBlock_this, hitLine);
+        });
+      });
+    }
     menu.addItem((item) => {
       const itemDom = item.dom;
       itemDom.addClass("type-enhance-menu");
-      item.setTitle("\u7C98\u8D34\u56FE\u7247\u5230\u6B64\u804A\u5929").setIcon("clipboard-paste").onClick(() => {
-        pasteClipboardImageToBlock(codeBlock_this);
+      item.setTitle(hitLine >= 0 ? "\u7C98\u8D34\u5A92\u4F53\u5230\u6B64\u804A\u5929\uFF08\u4E0B\u4E00\u4E2A\u5360\u4F4D\uFF09" : "\u7C98\u8D34\u5A92\u4F53\u5230\u6B64\u804A\u5929").setIcon("clipboard-paste").onClick(() => {
+        tryPasteOrArm(codeBlock_this);
       });
     });
     menu.addItem((item) => {
@@ -2208,7 +2286,154 @@ function registerContextMenu(codeBlock_this) {
   };
 }
 var IMG_PLACEHOLDER_RE = /^\s*\[(图片|视频|动画表情|表情)\].*$/;
-function pasteClipboardImageToBlock(codeBlock_this) {
+var pendingScroll = /* @__PURE__ */ new Map();
+var scrollKey = (sourcePath, lineStart) => `${sourcePath}:${lineStart}`;
+function restoreBlockScroll(el, ctx) {
+  const sourcePath = (ctx == null ? void 0 : ctx.sourcePath) || "";
+  const section = (ctx == null ? void 0 : ctx.getSectionInfo) ? ctx.getSectionInfo(el) : null;
+  if (!section) return;
+  const key = scrollKey(sourcePath, section.lineStart);
+  const top = pendingScroll.get(key);
+  if (top == null) return;
+  pendingScroll.delete(key);
+  const apply = () => {
+    if (el.isConnected) el.scrollTop = top;
+  };
+  apply();
+  requestAnimationFrame(apply);
+  setTimeout(apply, 60);
+  setTimeout(apply, 200);
+  setTimeout(apply, 500);
+}
+var pendingMediaPaste = null;
+var mediaPasteListenerRegistered = false;
+var hoverPasteListenerRegistered = false;
+var execPasteInProgress = false;
+function ensureHoverPasteListener() {
+  if (hoverPasteListenerRegistered) return;
+  document.addEventListener("paste", handleHoverMediaPaste, true);
+  hoverPasteListenerRegistered = true;
+}
+function handleHoverMediaPaste(event) {
+  var _a;
+  if (execPasteInProgress) return;
+  if (pendingMediaPaste) return;
+  const card = document.querySelector(".cvfc-pasteable:hover");
+  if (!card) return;
+  const file = getPastedMediaFile(event.clipboardData);
+  if (!file) return;
+  const root = card.closest(".cv-chat-block-root");
+  const codeBlock = root ? root.__cvChatBlock : null;
+  if (!codeBlock) return;
+  const lineAttr = (_a = card.dataset) == null ? void 0 : _a.qqPlaceholderLine;
+  const hitLine = lineAttr != null ? Number(lineAttr) : -1;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  pasteClipboardMediaToBlock(codeBlock, hitLine, file);
+}
+function armMediaPaste(codeBlock, targetBlockLine) {
+  pendingMediaPaste = { codeBlock, targetBlockLine };
+  if (!mediaPasteListenerRegistered) {
+    document.addEventListener("paste", handleArmedMediaPaste, true);
+    mediaPasteListenerRegistered = true;
+  }
+  new import_obsidian3.Notice("\u5DF2\u9501\u5B9A\u6B64\u5A92\u4F53\u5360\u4F4D\uFF0C\u8BF7\u6309 Ctrl+V \u7C98\u8D34\u89C6\u9891");
+}
+function tryPasteOrArm(codeBlock, targetBlockLine = -1) {
+  return __async(this, null, function* () {
+    try {
+      const media = yield readClipboardMedia();
+      if (media) {
+        yield pasteClipboardMediaToBlock(codeBlock, targetBlockLine);
+        return;
+      }
+    } catch (e) {
+      console.debug("\u76F4\u63A5\u8BFB\u526A\u8D34\u677F\u5931\u8D25\uFF0C\u6539\u7528\u771F\u5B9E\u7C98\u8D34\uFF1A", e);
+    }
+    const file = yield grabMediaViaExecPaste();
+    if (file) {
+      yield pasteClipboardMediaToBlock(codeBlock, targetBlockLine, file);
+      return;
+    }
+    armMediaPaste(codeBlock, targetBlockLine);
+  });
+}
+function grabMediaViaExecPaste() {
+  return new Promise((resolve) => {
+    var _a, _b;
+    execPasteInProgress = true;
+    const sink = document.createElement("div");
+    sink.contentEditable = "true";
+    sink.setAttribute("style", "position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;");
+    document.body.appendChild(sink);
+    const activeEl = document.activeElement;
+    let settled = false;
+    const finish = (file) => {
+      var _a2;
+      if (settled) return;
+      settled = true;
+      execPasteInProgress = false;
+      sink.removeEventListener("paste", onPaste, true);
+      sink.remove();
+      try {
+        (_a2 = activeEl == null ? void 0 : activeEl.focus) == null ? void 0 : _a2.call(activeEl);
+      } catch (_) {
+      }
+      resolve(file);
+    };
+    const onPaste = (ev) => {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      finish(getPastedMediaFile(ev.clipboardData));
+    };
+    sink.addEventListener("paste", onPaste, true);
+    sink.focus();
+    let triggered = false;
+    try {
+      const electron = require("electron");
+      const wc = (_b = (_a = electron == null ? void 0 : electron.remote) == null ? void 0 : _a.getCurrentWebContents) == null ? void 0 : _b.call(_a);
+      if (wc && typeof wc.paste === "function") {
+        wc.paste();
+        triggered = true;
+      }
+    } catch (_) {
+    }
+    if (!triggered) {
+      try {
+        document.execCommand("paste");
+      } catch (_) {
+      }
+    }
+    setTimeout(() => finish(null), 400);
+  });
+}
+function handleArmedMediaPaste(event) {
+  if (!pendingMediaPaste) return;
+  const file = getPastedMediaFile(event.clipboardData);
+  if (!file) {
+    new import_obsidian3.Notice("\u8FD9\u6B21\u7C98\u8D34\u4E0D\u662F\u56FE\u7247\u6216\u89C6\u9891\uFF0C\u4ECD\u5728\u7B49\u5F85\u5A92\u4F53\u6587\u4EF6");
+    return;
+  }
+  const target = pendingMediaPaste;
+  pendingMediaPaste = null;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  pasteClipboardMediaToBlock(target.codeBlock, target.targetBlockLine, file);
+}
+function getPastedMediaFile(data) {
+  if (!data) return null;
+  const isMedia = (file) => {
+    if (file.type.startsWith("image/") || file.type.startsWith("video/")) return true;
+    return /\.(png|jpe?g|gif|webp|bmp|svg|mp4|mov|m4v|webm|avi|mkv)$/i.test(file.name);
+  };
+  for (const file of Array.from(data.files || [])) if (isMedia(file)) return file;
+  for (const item of Array.from(data.items || [])) {
+    const file = item.kind === "file" ? item.getAsFile() : null;
+    if (file && isMedia(file)) return file;
+  }
+  return null;
+}
+function pasteClipboardMediaToBlock(codeBlock_this, targetBlockLine = -1, pastedFile = null) {
   return __async(this, null, function* () {
     var _a;
     try {
@@ -2219,14 +2444,11 @@ function pasteClipboardImageToBlock(codeBlock_this) {
         new import_obsidian3.Notice("\u65E0\u6CD5\u83B7\u53D6\u4E0A\u4E0B\u6587\uFF0C\u7C98\u8D34\u5931\u8D25");
         return;
       }
-      const clipboard = require("electron").clipboard;
-      const img = clipboard.readImage();
-      if (!img || img.isEmpty()) {
-        new import_obsidian3.Notice("\u526A\u8D34\u677F\u91CC\u6CA1\u6709\u56FE\u7247\uFF08\u8BF7\u5148\u5728\u5FAE\u4FE1\u91CC\u53F3\u952E\u590D\u5236\u4E00\u5F20\u56FE\u7247\uFF09");
+      const media = pastedFile ? yield mediaFromFile(pastedFile) : yield readClipboardMedia();
+      if (!media) {
+        new import_obsidian3.Notice("\u526A\u8D34\u677F\u91CC\u6CA1\u6709\u56FE\u7247\u6216\u89C6\u9891\u6587\u4EF6");
         return;
       }
-      const png = img.toPNG();
-      const ab = png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength);
       const sourcePath = ctx.sourcePath || "";
       const file = app.vault.getAbstractFileByPath(sourcePath);
       if (!file) {
@@ -2238,8 +2460,9 @@ function pasteClipboardImageToBlock(codeBlock_this) {
         new import_obsidian3.Notice("\u5B9A\u4F4D\u4EE3\u7801\u5757\u5931\u8D25\uFF08\u8BD5\u8BD5\u5207\u5230\u5B9E\u65F6\u9884\u89C8\u518D\u64CD\u4F5C\uFF09");
         return;
       }
-      const path = yield app.fileManager.getAvailablePathForAttachment(`chat-image-${stamp()}.png`, sourcePath);
-      const tfile = yield app.vault.createBinary(path, ab);
+      pendingScroll.set(scrollKey(sourcePath, section.lineStart), el.scrollTop);
+      const path = yield app.fileManager.getAvailablePathForAttachment(media.fileName, sourcePath);
+      const tfile = yield app.vault.createBinary(path, media.data);
       let embed = app.fileManager.generateMarkdownLink(tfile, sourcePath, "", "");
       if (!embed.startsWith("!")) embed = "!" + embed;
       yield app.vault.process(file, (data) => {
@@ -2247,26 +2470,123 @@ function pasteClipboardImageToBlock(codeBlock_this) {
         const from = section.lineStart + 1;
         const to = Math.min(section.lineEnd - 1, lines.length - 1);
         let hit = -1;
-        for (let i = from; i <= to; i++) {
-          if (IMG_PLACEHOLDER_RE.test(lines[i])) {
-            hit = i;
-            break;
+        if (targetBlockLine >= 0) {
+          const abs = from + targetBlockLine;
+          if (abs >= from && abs <= to && IMG_PLACEHOLDER_RE.test(lines[abs])) hit = abs;
+        }
+        if (hit < 0) {
+          for (let i = from; i <= to; i++) {
+            if (IMG_PLACEHOLDER_RE.test(lines[i])) {
+              hit = i;
+              break;
+            }
           }
         }
         if (hit >= 0) {
           lines[hit] = embed;
-          new import_obsidian3.Notice("\u56FE\u7247\u5DF2\u66FF\u6362\u5230 [\u56FE\u7247] \u5360\u4F4D");
+          new import_obsidian3.Notice("\u5DF2\u66FF\u6362");
         } else {
           lines.splice(to + 1, 0, embed);
-          new import_obsidian3.Notice("\u672A\u627E\u5230 [\u56FE\u7247] \u5360\u4F4D\uFF0C\u5DF2\u63D2\u5165\u5230\u672C\u804A\u5929\u672B\u5C3E");
+          new import_obsidian3.Notice("\u672A\u627E\u5230\u5360\u4F4D\uFF0C\u5DF2\u63D2\u5165\u672B\u5C3E");
         }
         return lines.join("\n");
       });
     } catch (e) {
-      new import_obsidian3.Notice("\u7C98\u8D34\u56FE\u7247\u5931\u8D25\uFF1A" + ((e == null ? void 0 : e.message) || e));
-      console.error("\u53F3\u952E\u7C98\u8D34\u56FE\u7247\u5931\u8D25\uFF1A", e);
+      new import_obsidian3.Notice("\u7C98\u8D34\u5A92\u4F53\u5931\u8D25\uFF1A" + ((e == null ? void 0 : e.message) || e));
+      console.error("\u53F3\u952E\u7C98\u8D34\u5A92\u4F53\u5931\u8D25\uFF1A", e);
     }
   });
+}
+function mediaFromFile(file) {
+  return __async(this, null, function* () {
+    var _a;
+    try {
+      const data = yield file.arrayBuffer();
+      const nameExt = (((_a = file.name) == null ? void 0 : _a.split(".").pop()) || "").toLowerCase();
+      const isVideo = file.type.startsWith("video/") || /^(mp4|mov|m4v|webm|avi|mkv)$/.test(nameExt);
+      const kind = isVideo ? "\u89C6\u9891" : "\u56FE\u7247";
+      let fileName = file.name || "";
+      if (!/\.[a-z0-9]{1,10}$/i.test(fileName)) {
+        const ext = nameExt || (isVideo ? mediaExtension(file.type) : "png");
+        fileName = `chat-${isVideo ? "video" : "image"}-${stamp()}.${ext}`;
+      }
+      return { data, fileName, kind };
+    } catch (e) {
+      console.error("\u8BFB\u53D6\u7C98\u8D34\u6587\u4EF6\u5931\u8D25\uFF1A", e);
+      return null;
+    }
+  });
+}
+function readClipboardMedia() {
+  return __async(this, null, function* () {
+    const browserClipboard = navigator.clipboard;
+    if (browserClipboard == null ? void 0 : browserClipboard.read) {
+      try {
+        const items = yield browserClipboard.read();
+        for (const item of items) {
+          const type = item.types.find((value) => value.startsWith("video/"));
+          if (!type) continue;
+          const blob = yield item.getType(type);
+          const ext = mediaExtension(type);
+          return { data: yield blob.arrayBuffer(), fileName: `chat-video-${stamp()}.${ext}`, kind: "\u89C6\u9891" };
+        }
+      } catch (e) {
+        console.debug("\u6D4F\u89C8\u5668\u526A\u8D34\u677F\u672A\u63D0\u4F9B\u89C6\u9891\uFF1A", e);
+      }
+    }
+    const clipboard = require("electron").clipboard;
+    const image = clipboard.readImage();
+    if (image && !image.isEmpty()) {
+      const png = image.toPNG();
+      return {
+        data: png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength),
+        fileName: `chat-image-${stamp()}.png`,
+        kind: "\u56FE\u7247"
+      };
+    }
+    const fs = require("fs");
+    const nodePath = require("path");
+    for (const filePath of readClipboardFilePaths(clipboard)) {
+      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) continue;
+      const ext = nodePath.extname(filePath).toLowerCase();
+      if (![".mp4", ".mov", ".m4v", ".webm", ".avi", ".mkv"].includes(ext)) continue;
+      const bytes = fs.readFileSync(filePath);
+      return {
+        data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        fileName: nodePath.basename(filePath),
+        kind: "\u89C6\u9891"
+      };
+    }
+    return null;
+  });
+}
+function mediaExtension(mime) {
+  if (mime.includes("mp4")) return "mp4";
+  if (mime.includes("quicktime")) return "mov";
+  if (mime.includes("webm")) return "webm";
+  return "mp4";
+}
+function readClipboardFilePaths(clipboard) {
+  var _a, _b;
+  const paths = /* @__PURE__ */ new Set();
+  const add = (raw) => {
+    for (const value of raw.split(/\0|\r?\n/)) {
+      const path = value.trim().replace(/^file:\/\//i, "").replace(/^"|"$/g, "");
+      if (path) paths.add(decodeURIComponent(path));
+    }
+  };
+  const formats = ((_a = clipboard.availableFormats) == null ? void 0 : _a.call(clipboard)) || [];
+  for (const format of formats) {
+    try {
+      if (/FileNameW/i.test(format)) add(clipboard.readBuffer(format).toString("utf16le"));
+      else if (/FileName/i.test(format)) add(clipboard.readBuffer(format).toString());
+      else if (/uri-list/i.test(format)) add(clipboard.read(format));
+    } catch (_) {
+    }
+  }
+  const text = ((_b = clipboard.readText) == null ? void 0 : _b.call(clipboard)) || "";
+  if (/^(file:\/\/|[A-Za-z]:[\\/])/i.test(text.trim())) add(text);
+  return Array.from(paths);
 }
 function stamp() {
   const d = /* @__PURE__ */ new Date();
@@ -2391,7 +2711,8 @@ var ChatViewPlugin = class extends import_obsidian4.Plugin {
       const registerChatBlock = (lang, render) => {
         this.registerMarkdownCodeBlockProcessor(lang, (source, el, _) => {
           render(source, el, _);
-          observeBlockWidth(el);
+          registerChatBlockImgSize(el);
+          restoreBlockScroll(el, _);
         });
       };
       registerChatBlock("chat-webvtt", (source, el, _) => {
@@ -2416,37 +2737,36 @@ var ChatViewPlugin = class extends import_obsidian4.Plugin {
         var _a, _b;
         const dt = evt.clipboardData;
         if (!dt) return;
-        let imgFile = null;
+        let mediaFile = null;
         for (const f of Array.from(dt.files || [])) {
-          if (f.type && f.type.startsWith("image/")) {
-            imgFile = f;
+          if (isPastedMedia(f)) {
+            mediaFile = f;
             break;
           }
         }
-        if (!imgFile && dt.items) {
+        if (!mediaFile && dt.items) {
           for (let i = 0; i < dt.items.length; i++) {
             const it = dt.items[i];
-            if (it.kind === "file" && it.type.startsWith("image/")) {
-              imgFile = it.getAsFile();
+            const file = it.kind === "file" ? it.getAsFile() : null;
+            if (file && isPastedMedia(file)) {
+              mediaFile = file;
               break;
             }
           }
         }
-        if (!imgFile) return;
+        if (!mediaFile) return;
         const cursor = editor.getCursor();
         const target = findChatBlockForPaste(editor, cursor.line);
         if (!target) return;
         evt.preventDefault();
         const sourcePath = (_b = (_a = info == null ? void 0 : info.file) == null ? void 0 : _a.path) != null ? _b : "";
-        handleChatImagePaste(this.app, editor, target.block, cursor, target.inside, imgFile, sourcePath);
+        handleChatMediaPaste(this.app, editor, target.block, cursor, target.inside, mediaFile, sourcePath);
       }));
     });
   }
-  // 插件卸载/重载时清理，避免残留 observer 和注入的样式
+  // 插件卸载/重载时清理，避免残留 observer 和写进 DOM 的行内样式
   onunload() {
-    var _a;
-    disconnectBlockWidthObserver();
-    (_a = document.getElementById("qq-chat-view-img-max-width")) == null ? void 0 : _a.remove();
+    cleanupImgMaxWidth();
   }
   // 插件设置加载后，加载配置
   loadSettings() {
@@ -2508,12 +2828,14 @@ function findFirstImagePlaceholder(editor, block) {
   }
   return -1;
 }
-function handleChatImagePaste(app, editor, block, cursor, inside, file, sourcePath) {
+function handleChatMediaPaste(app, editor, block, cursor, inside, file, sourcePath) {
   return __async(this, null, function* () {
     try {
       const ab = yield file.arrayBuffer();
-      const ext = extFromMime(file.type);
-      const baseName = `chat-image-${nowStamp()}`;
+      const isVideo = file.type.startsWith("video/");
+      const kind = isVideo ? "\u89C6\u9891" : "\u56FE\u7247";
+      const ext = extFromMime(file.type, file.name);
+      const baseName = `chat-${isVideo ? "video" : "image"}-${nowStamp()}`;
       const path = yield app.fileManager.getAvailablePathForAttachment(`${baseName}.${ext}`, sourcePath);
       const tfile = yield app.vault.createBinary(path, ab);
       const embed = app.fileManager.generateMarkdownLink(tfile, sourcePath, "", "");
@@ -2522,7 +2844,7 @@ function handleChatImagePaste(app, editor, block, cursor, inside, file, sourcePa
       if (targetLine >= 0) {
         editor.replaceRange(embedText, { line: targetLine, ch: 0 }, { line: targetLine, ch: editor.getLine(targetLine).length });
         const remain = countRemainingPlaceholders(editor, block, targetLine);
-        new import_obsidian4.Notice(remain > 0 ? `\u56FE\u7247\u5DF2\u63D2\u5165\uFF0C\u8FD8\u5269 ${remain} \u4E2A [\u56FE\u7247] \u5360\u4F4D\u672A\u586B` : "\u56FE\u7247\u5DF2\u63D2\u5165\uFF08\u5360\u4F4D\u5DF2\u5168\u90E8\u586B\u5B8C\uFF09");
+        new import_obsidian4.Notice(remain > 0 ? `${kind}\u5DF2\u63D2\u5165\uFF0C\u8FD8\u5269 ${remain} \u4E2A\u5A92\u4F53\u5360\u4F4D\u672A\u586B` : `${kind}\u5DF2\u63D2\u5165\uFF08\u5360\u4F4D\u5DF2\u5168\u90E8\u586B\u5B8C\uFF09`);
         return;
       }
       if (inside) {
@@ -2532,10 +2854,10 @@ function handleChatImagePaste(app, editor, block, cursor, inside, file, sourcePa
         const tail = editor.getLine(insertLine);
         editor.replaceRange((tail.length ? "\n" : "") + embedText, { line: insertLine, ch: tail.length });
       }
-      new import_obsidian4.Notice("\u672A\u627E\u5230 [\u56FE\u7247] \u5360\u4F4D\uFF0C\u5DF2\u63D2\u5165\u56FE\u7247");
+      new import_obsidian4.Notice(`\u672A\u627E\u5230\u5A92\u4F53\u5360\u4F4D\uFF0C\u5DF2\u63D2\u5165${kind}`);
     } catch (e) {
-      new import_obsidian4.Notice("\u63D2\u5165\u56FE\u7247\u5931\u8D25\uFF1A" + ((e == null ? void 0 : e.message) || e));
-      console.error("chat \u7C98\u8D34\u56FE\u7247\u5931\u8D25\uFF1A", e);
+      new import_obsidian4.Notice(`\u63D2\u5165\u5A92\u4F53\u5931\u8D25\uFF1A${(e == null ? void 0 : e.message) || e}`);
+      console.error("chat \u7C98\u8D34\u5A92\u4F53\u5931\u8D25\uFF1A", e);
     }
   });
 }
@@ -2547,7 +2869,12 @@ function countRemainingPlaceholders(editor, block, afterLine) {
   }
   return n;
 }
-function extFromMime(mime) {
+function isPastedMedia(file) {
+  if (file.type.startsWith("image/") || file.type.startsWith("video/")) return true;
+  return /\.(png|jpe?g|gif|webp|bmp|svg|mp4|mov|m4v|webm|avi|mkv)$/i.test(file.name);
+}
+function extFromMime(mime, fileName = "") {
+  var _a;
   const m = (mime || "").toLowerCase();
   if (m.includes("png")) return "png";
   if (m.includes("jpeg") || m.includes("jpg")) return "jpg";
@@ -2555,7 +2882,11 @@ function extFromMime(mime) {
   if (m.includes("webp")) return "webp";
   if (m.includes("bmp")) return "bmp";
   if (m.includes("svg")) return "svg";
-  return "png";
+  if (m.includes("mp4")) return "mp4";
+  if (m.includes("quicktime")) return "mov";
+  if (m.includes("webm")) return "webm";
+  const ext = (_a = fileName.split(".").pop()) == null ? void 0 : _a.toLowerCase();
+  return ext && /^[a-z0-9]{1,10}$/.test(ext) ? ext : "png";
 }
 function nowStamp() {
   const d = /* @__PURE__ */ new Date();

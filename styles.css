@@ -621,3 +621,25 @@ div.chat-view-bubble-mode-wechat > .chat-view-bubble.chat-view-align-left .shape
   opacity: 0.5;
   margin-top: 2px;
 }
+
+/* 可粘贴替换的图片类占位（[图片]/[视频]/[表情]）。
+ * 做大一点、给出虚线边框和 hover 反馈，方便右键精准命中要替换的那一个。 */
+.chat-view-file-card.cvfc-pasteable {
+  min-width: 200px;
+  min-height: 64px;
+  padding: 12px 14px;
+  cursor: context-menu;
+  border: 1px dashed var(--text-faint, #999);
+  border-radius: 8px;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.chat-view-file-card.cvfc-pasteable .cvfc-icon {
+  font-size: 34px;
+}
+
+.chat-view-file-card.cvfc-pasteable:hover {
+  border-color: var(--interactive-accent, #7b6cd9);
+  border-style: solid;
+  background-color: var(--background-modifier-hover, rgba(0, 0, 0, 0.06));
+}
