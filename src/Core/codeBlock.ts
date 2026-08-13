@@ -455,8 +455,9 @@ export class Chat_wechat extends Chat {
 
   // 内容为单行文件/媒体占位时，标记为卡片
   applyFileCard(msgItem: MsgItem){
-    if (msgItem.content.length === 1) {
-      const m = msgItem.content[0].match(Chat_wechat.reg_wechat_filecard)
+    const contentLines = msgItem.content.filter((line) => line.trim().length > 0)
+    if (contentLines.length === 1) {
+      const m = contentLines[0].match(Chat_wechat.reg_wechat_filecard)
       if (m) msgItem.fileCard = { kind: m[1], name: (m[2] || "").trim() }
     }
   }

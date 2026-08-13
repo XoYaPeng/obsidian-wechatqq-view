@@ -257,7 +257,7 @@ div.cv-note, div.block-language-chat-qq, div.block-language-chat-wechat {
 	.chat-view-qq-message-all p:first-child { margin-top: 0; }
 	.chat-view-qq-message-all p:last-child { margin-bottom: 0; }
 
-	width: var(--qq-width); 
+	width: var(--qq-width);
 	max-height: var(--qq-max-height);
 	overflow-y: scroll;
 	font-family: 'Microsoft YaHei', 'MSYH', /*'NotoColorEmoji',*/ Helvetica Neue, Helvetica, PingFang SC, Hiragino Sans GB, å¾®è½¯é›…é»‘, Arial, sans-serif;
@@ -472,15 +472,8 @@ div.cv-note, div.block-language-chat-qq, div.block-language-chat-wechat {
 	float: 0;
 }
 
-/* 聊天气泡内图片的最大宽度（在设置里可调；留空=不限制）
-   用高特异性选择器盖过 Obsidian 自带的 .image-embed img 等规则 */
-.cv-note .chat-view-qq-message-all img,
-.block-language-chat .chat-view-qq-message-all img,
-.block-language-chat-qq .chat-view-qq-message-all img,
-.block-language-chat-wechat .chat-view-qq-message-all img {
-	max-width: var(--qq-img-max-width, none);
-	height: auto;
-}
+/* 聊天气泡内图片的最大宽度：见 src/Obsidian/settings.ts 的 applyImgMaxWidth()。
+   刻意由 JS 注入 <style>，这样只更新 main.js 也能生效，不依赖本文件是否同步。 */
 
 /*.word99 {
 	width: {{ info.word99 }}px;

@@ -161,7 +161,14 @@ export class MsgItem {
           img.setAttribute('src', src)
           if (sizeSpec) {
             const mm = sizeSpec.match(/^(\d+)(?:x(\d+))?$/)
-            if (mm) { img.style.width = mm[1] + 'px'; img.style.maxWidth = 'none'; if (mm[2]) img.style.height = mm[2] + 'px' }
+            if (mm) {
+              // 单图显式指定的尺寸要盖过「聊天图片最大宽度」全局上限（那条规则带 !important），
+              // 所以这里也用 important，并解除 max-width 限制。
+              img.setAttribute('width', mm[1]) // 同时打上 width 属性，让全局规则的 :not([width]) 跳过它
+              img.style.setProperty('width', mm[1] + 'px', 'important')
+              img.style.setProperty('max-width', 'none', 'important')
+              if (mm[2]) img.style.setProperty('height', mm[2] + 'px', 'important')
+            }
           }
           return img
         }

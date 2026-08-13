@@ -1,6 +1,6 @@
 import {Plugin, Notice} from "obsidian";
 
-import {ChatPluginSettings, ChatSettingTab, DEFAULT_SETTINGS} from "./settings"
+import {ChatPluginSettings, ChatSettingTab, DEFAULT_SETTINGS, applyImgMaxWidth, observeBlockWidth, disconnectBlockWidthObserver} from "./settings"
 import {Chat_webvtt, Chat_original, Chat_qq, Chat_wechat, Chat_telegram, Chat_auto} from "../Core/codeBlock"
 
 import { render_setting } from "../Core/render"
@@ -29,8 +29,7 @@ export default class ChatViewPlugin extends Plugin {
 			Number.isFinite(Number(this.settings.width)) ? this.settings.width+'px' : this.settings.width)
 		if (this.settings.maxHeight) document.documentElement.style.setProperty('--qq-max-height',
 			Number.isFinite(Number(this.settings.maxHeight)) ? this.settings.maxHeight+'px' : this.settings.maxHeight)
-		if (this.settings.imgMaxWidth) document.documentElement.style.setProperty('--qq-img-max-width',
-			Number.isFinite(Number(this.settings.imgMaxWidth)) ? this.settings.imgMaxWidth+'px' : this.settings.imgMaxWidth)
+		applyImgMaxWidth(this.settings.imgMaxWidth)
 
 		if (this.settings.isPcStyle) { document.body.classList.add('pc-chat') } // 电脑风格
 		else { document.body.classList.remove('pc-chat') } // 手机风格
@@ -47,35 +46,31 @@ export default class ChatViewPlugin extends Plugin {
 		render_setting.registerContextMenu = registerContextMenu
 		render_setting.main_setting = this.settings
 
+		// 注册代码块处理器，并顺带观察代码块宽度（供「聊天图片最大宽度」填百分比时用）
+		const registerChatBlock = (lang: string, render: (source: string, el: HTMLElement, _: any) => void) => {
+			this.registerMarkdownCodeBlockProcessor(lang, (source, el, _) => {
+				render(source, el, _)
+				observeBlockWidth(el)
+			});
+		}
+
 		// webvtt 格式
-		this.registerMarkdownCodeBlockProcessor("chat-webvtt", (source, el, _) => {
-			new Chat_webvtt(source, el, _, this).render()
-		});
+		registerChatBlock("chat-webvtt", (source, el, _) => { new Chat_webvtt(source, el, _, this).render() });
 
 		// chat 格式
-		this.registerMarkdownCodeBlockProcessor("chat-old", (source, el, _) => {
-			new Chat_original(source, el, _, this).render()
-		});
+		registerChatBlock("chat-old", (source, el, _) => { new Chat_original(source, el, _, this).render() });
 
 		// 自动 格式
-		this.registerMarkdownCodeBlockProcessor("chat", (source, el, _) => {
-			new Chat_auto(source, el, _, this).render()
-		});
+		registerChatBlock("chat", (source, el, _) => { new Chat_auto(source, el, _, this).render() });
 
 		// QQ 格式
-		this.registerMarkdownCodeBlockProcessor("chat-qq", (source, el, _) => {
-			new Chat_qq(source, el, _, this).render()
-		});
+		registerChatBlock("chat-qq", (source, el, _) => { new Chat_qq(source, el, _, this).render() });
 
 		// 微信 格式
-		this.registerMarkdownCodeBlockProcessor("chat-wechat", (source, el, _) => {
-			new Chat_wechat(source, el, _, this).render()
-		});
+		registerChatBlock("chat-wechat", (source, el, _) => { new Chat_wechat(source, el, _, this).render() });
 
 		// 电报 格式
-		this.registerMarkdownCodeBlockProcessor("chat-tg", (source, el, _) => {
-			new Chat_telegram(source, el, _, this).render()
-		});
+		registerChatBlock("chat-tg", (source, el, _) => { new Chat_telegram(source, el, _, this).render() });
 
 		// 粘贴图片自动替换 [图片] 占位（模式B：填入从上到下第一个未填的 [图片]）
 		this.registerEvent(this.app.workspace.on('editor-paste', (evt: ClipboardEvent, editor: any, info: any) => {
@@ -106,6 +101,12 @@ export default class ChatViewPlugin extends Plugin {
 		// Vault 是一个资源库，用于存储和管理文档和文件
 		/*new Notice(this.app.vault.getName()); // 这个是整个库的名字
 		console.log(this.app.vault.getFiles());*/
+	}
+
+	// 插件卸载/重载时清理，避免残留 observer 和注入的样式
+	onunload(): void {
+		disconnectBlockWidthObserver()
+		document.getElementById('qq-chat-view-img-max-width')?.remove()
 	}
 
 	// 插件设置加载后，加载配置

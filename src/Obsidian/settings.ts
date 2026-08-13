@@ -13,6 +13,80 @@ export interface ChatPluginSettings {
 	isPcStyle: boolean,
 }
 
+/**
+ * 把用户填的值转成 CSS 值。
+ * - 纯数字 → px
+ * - 百分比 → calc(var(--qq-block-w) * 系数)，--qq-block-w 由 observeBlockWidth 写成实际像素宽度。
+ *   这里不用 cqi：容器单位要求祖先上有 container-type，一旦漏配就静默退化成视口宽度，
+ *   表现为“设置完全没反应”，很难排查。
+ * - 其它（如 30em、10vw）原样透传
+ */
+export const imageMaxWidthCssValue = (value: string): string => {
+	const normalized = value.trim()
+	const percent = normalized.match(/^(\d+(?:\.\d+)?)%$/)
+	if (percent) return `calc(var(--qq-block-w, 100%) * ${Number(percent[1]) / 100})`
+	return Number.isFinite(Number(normalized)) ? normalized + 'px' : normalized
+}
+
+/**
+ * 应用「聊天图片最大宽度」。
+ *
+ * 两个刻意的设计：
+ * 1. 用 JS 注入 <style> 而不是写进 styles.css —— styles.css 是另一个构建产物，
+ *    用户只更新 main.js 时会出现“设置无效”的假象；
+ * 2. 只用 .chat-view-qq-message-all 定位，不再叠 .block-language-chat* 前缀 ——
+ *    这个类名是本插件独有的，气泡外的内容（含头像 .chat-view-qq-icon img）都不受影响，
+ *    同时避免了“代码块类名没枚举全就匹配不上”的问题。
+ */
+export const applyImgMaxWidth = (value: string): void => {
+	const STYLE_ID = 'qq-chat-view-img-max-width'
+	let styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement | null
+	if (!styleEl) {
+		styleEl = document.createElement('style')
+		styleEl.id = STYLE_ID
+		document.head.appendChild(styleEl)
+	}
+
+	const normalized = (value ?? '').trim()
+	if (!normalized) { styleEl.textContent = ''; return } // 留空 = 不限制
+
+	const cssValue = imageMaxWidthCssValue(normalized)
+	// 用 :not([width]) 排除单图显式指定尺寸的情况：
+	// Obsidian 渲染 ![[图片|380x196]] 时会给 img / .image-embed 打上 width 属性，
+	// 这类图按用户写的尺寸走，不受全局上限约束。
+	// 同时限制图片本身和 Obsidian 的内嵌包裹层（.image-embed / .internal-embed）。
+	styleEl.textContent = `.chat-view-qq-message-all img:not([width]),
+.chat-view-qq-message-all .image-embed:not([width]),
+.chat-view-qq-message-all .internal-embed:not([width]) {
+	max-width: ${cssValue} !important;
+	height: auto !important;
+}`
+}
+
+/**
+ * 把聊天代码块的实际宽度写进 --qq-block-w，供上面的 calc() 使用。
+ * 所有代码块共用一个 ResizeObserver，块被移除时浏览器会自动停止观察。
+ */
+let blockWidthObserver: ResizeObserver | null = null
+
+export const observeBlockWidth = (el: HTMLElement): void => {
+	if (typeof ResizeObserver === 'undefined') return
+	if (!blockWidthObserver) {
+		blockWidthObserver = new ResizeObserver((entries) => {
+			for (const entry of entries) {
+				const width = entry.contentRect.width
+				if (width > 0) (entry.target as HTMLElement).style.setProperty('--qq-block-w', width + 'px')
+			}
+		})
+	}
+	blockWidthObserver.observe(el)
+}
+
+export const disconnectBlockWidthObserver = (): void => {
+	blockWidthObserver?.disconnect()
+	blockWidthObserver = null
+}
+
 // 设置内容的默认值，这是一个类似枚举的东西
 export const DEFAULT_SETTINGS: ChatPluginSettings = {
 	chatSelfName: '我, me, Q, user',
@@ -74,17 +148,14 @@ export class ChatSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 		.setName('聊天图片最大宽度')
-		.setDesc('【实时生效】气泡里图片的最大宽度，不填单位为px；留空表示不限制。单张图想单独调大小可用 ![[图片|宽度]]')
+		.setDesc('【实时生效】气泡里图片的最大宽度；填 240 表示 240px，填 50% 表示代码块宽度的 50%；留空表示不限制。单张图可用 ![[图片|宽度]]')
 		.addText(text => text
 			.setPlaceholder("例如：240")
 			.setValue(String(this.plugin.settings.imgMaxWidth))
 			.onChange(async (value) => {
 				this.plugin.settings.imgMaxWidth = value;
 				await this.plugin.saveSettings();
-				// 实时更新 CSS 变量，无需重启插件
-				if (value) document.documentElement.style.setProperty('--qq-img-max-width',
-					Number.isFinite(Number(value)) ? value+'px' : value)
-				else document.documentElement.style.removeProperty('--qq-img-max-width')
+				applyImgMaxWidth(value) // 实时生效，无需重启插件
 			}));
 		
 		new Setting(containerEl)

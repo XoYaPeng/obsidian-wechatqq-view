@@ -1087,6 +1087,50 @@ var import_obsidian4 = require("obsidian");
 
 // src/Obsidian/settings.ts
 var import_obsidian = require("obsidian");
+var imageMaxWidthCssValue = (value) => {
+  const normalized = value.trim();
+  const percent = normalized.match(/^(\d+(?:\.\d+)?)%$/);
+  if (percent) return `calc(var(--qq-block-w, 100%) * ${Number(percent[1]) / 100})`;
+  return Number.isFinite(Number(normalized)) ? normalized + "px" : normalized;
+};
+var applyImgMaxWidth = (value) => {
+  const STYLE_ID = "qq-chat-view-img-max-width";
+  let styleEl = document.getElementById(STYLE_ID);
+  if (!styleEl) {
+    styleEl = document.createElement("style");
+    styleEl.id = STYLE_ID;
+    document.head.appendChild(styleEl);
+  }
+  const normalized = (value != null ? value : "").trim();
+  if (!normalized) {
+    styleEl.textContent = "";
+    return;
+  }
+  const cssValue = imageMaxWidthCssValue(normalized);
+  styleEl.textContent = `.chat-view-qq-message-all img:not([width]),
+.chat-view-qq-message-all .image-embed:not([width]),
+.chat-view-qq-message-all .internal-embed:not([width]) {
+	max-width: ${cssValue} !important;
+	height: auto !important;
+}`;
+};
+var blockWidthObserver = null;
+var observeBlockWidth = (el) => {
+  if (typeof ResizeObserver === "undefined") return;
+  if (!blockWidthObserver) {
+    blockWidthObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const width = entry.contentRect.width;
+        if (width > 0) entry.target.style.setProperty("--qq-block-w", width + "px");
+      }
+    });
+  }
+  blockWidthObserver.observe(el);
+};
+var disconnectBlockWidthObserver = () => {
+  blockWidthObserver == null ? void 0 : blockWidthObserver.disconnect();
+  blockWidthObserver = null;
+};
 var DEFAULT_SETTINGS = {
   chatSelfName: "\u6211, me, Q, user",
   chatQQandName: "",
@@ -1124,14 +1168,10 @@ var ChatSettingTab = class extends import_obsidian.PluginSettingTab {
       );
       else document.documentElement.style.removeProperty("--qq-max-height");
     })));
-    new import_obsidian.Setting(containerEl).setName("\u804A\u5929\u56FE\u7247\u6700\u5927\u5BBD\u5EA6").setDesc("\u3010\u5B9E\u65F6\u751F\u6548\u3011\u6C14\u6CE1\u91CC\u56FE\u7247\u7684\u6700\u5927\u5BBD\u5EA6\uFF0C\u4E0D\u586B\u5355\u4F4D\u4E3Apx\uFF1B\u7559\u7A7A\u8868\u793A\u4E0D\u9650\u5236\u3002\u5355\u5F20\u56FE\u60F3\u5355\u72EC\u8C03\u5927\u5C0F\u53EF\u7528 ![[\u56FE\u7247|\u5BBD\u5EA6]]").addText((text) => text.setPlaceholder("\u4F8B\u5982\uFF1A240").setValue(String(this.plugin.settings.imgMaxWidth)).onChange((value) => __async(this, null, function* () {
+    new import_obsidian.Setting(containerEl).setName("\u804A\u5929\u56FE\u7247\u6700\u5927\u5BBD\u5EA6").setDesc("\u3010\u5B9E\u65F6\u751F\u6548\u3011\u6C14\u6CE1\u91CC\u56FE\u7247\u7684\u6700\u5927\u5BBD\u5EA6\uFF1B\u586B 240 \u8868\u793A 240px\uFF0C\u586B 50% \u8868\u793A\u4EE3\u7801\u5757\u5BBD\u5EA6\u7684 50%\uFF1B\u7559\u7A7A\u8868\u793A\u4E0D\u9650\u5236\u3002\u5355\u5F20\u56FE\u53EF\u7528 ![[\u56FE\u7247|\u5BBD\u5EA6]]").addText((text) => text.setPlaceholder("\u4F8B\u5982\uFF1A240").setValue(String(this.plugin.settings.imgMaxWidth)).onChange((value) => __async(this, null, function* () {
       this.plugin.settings.imgMaxWidth = value;
       yield this.plugin.saveSettings();
-      if (value) document.documentElement.style.setProperty(
-        "--qq-img-max-width",
-        Number.isFinite(Number(value)) ? value + "px" : value
-      );
-      else document.documentElement.style.removeProperty("--qq-img-max-width");
+      applyImgMaxWidth(value);
     })));
     new import_obsidian.Setting(containerEl).setName("\u81EA\u5DF1\u7684\u6635\u79F0").setDesc("\u81EA\u5DF1\u7684\u5BF9\u8BDD\u6846\u5C06\u4ECE\u53F3\u4FA7\u5F39\u51FA\uFF0C\u5DF1\u65B9\u6709\u591A\u4E2A\u6635\u79F0\u65F6\u7528\u9017\u53F7\u9694\u5F00").addText((text) => text.setPlaceholder("\u4F8B\u5982\uFF1A\u6211, \u543E, \u6715, me, user").setValue(this.plugin.settings.chatSelfName).onChange((value) => __async(this, null, function* () {
       console.log("Secret: " + value);
@@ -1491,9 +1531,10 @@ var MsgItem = class {
           if (sizeSpec) {
             const mm = sizeSpec.match(/^(\d+)(?:x(\d+))?$/);
             if (mm) {
-              img.style.width = mm[1] + "px";
-              img.style.maxWidth = "none";
-              if (mm[2]) img.style.height = mm[2] + "px";
+              img.setAttribute("width", mm[1]);
+              img.style.setProperty("width", mm[1] + "px", "important");
+              img.style.setProperty("max-width", "none", "important");
+              if (mm[2]) img.style.setProperty("height", mm[2] + "px", "important");
             }
           }
           return img;
@@ -1949,8 +1990,9 @@ var _Chat_wechat = class _Chat_wechat extends Chat {
   }
   // 内容为单行文件/媒体占位时，标记为卡片
   applyFileCard(msgItem) {
-    if (msgItem.content.length === 1) {
-      const m = msgItem.content[0].match(_Chat_wechat.reg_wechat_filecard);
+    const contentLines = msgItem.content.filter((line) => line.trim().length > 0);
+    if (contentLines.length === 1) {
+      const m = contentLines[0].match(_Chat_wechat.reg_wechat_filecard);
       if (m) msgItem.fileCard = { kind: m[1], name: (m[2] || "").trim() };
     }
   }
@@ -2331,10 +2373,7 @@ var ChatViewPlugin = class extends import_obsidian4.Plugin {
         "--qq-max-height",
         Number.isFinite(Number(this.settings.maxHeight)) ? this.settings.maxHeight + "px" : this.settings.maxHeight
       );
-      if (this.settings.imgMaxWidth) document.documentElement.style.setProperty(
-        "--qq-img-max-width",
-        Number.isFinite(Number(this.settings.imgMaxWidth)) ? this.settings.imgMaxWidth + "px" : this.settings.imgMaxWidth
-      );
+      applyImgMaxWidth(this.settings.imgMaxWidth);
       if (this.settings.isPcStyle) {
         document.body.classList.add("pc-chat");
       } else {
@@ -2349,22 +2388,28 @@ var ChatViewPlugin = class extends import_obsidian4.Plugin {
       };
       render_setting.registerContextMenu = registerContextMenu;
       render_setting.main_setting = this.settings;
-      this.registerMarkdownCodeBlockProcessor("chat-webvtt", (source, el, _) => {
+      const registerChatBlock = (lang, render) => {
+        this.registerMarkdownCodeBlockProcessor(lang, (source, el, _) => {
+          render(source, el, _);
+          observeBlockWidth(el);
+        });
+      };
+      registerChatBlock("chat-webvtt", (source, el, _) => {
         new Chat_webvtt(source, el, _, this).render();
       });
-      this.registerMarkdownCodeBlockProcessor("chat-old", (source, el, _) => {
+      registerChatBlock("chat-old", (source, el, _) => {
         new Chat_original(source, el, _, this).render();
       });
-      this.registerMarkdownCodeBlockProcessor("chat", (source, el, _) => {
+      registerChatBlock("chat", (source, el, _) => {
         new Chat_auto(source, el, _, this).render();
       });
-      this.registerMarkdownCodeBlockProcessor("chat-qq", (source, el, _) => {
+      registerChatBlock("chat-qq", (source, el, _) => {
         new Chat_qq(source, el, _, this).render();
       });
-      this.registerMarkdownCodeBlockProcessor("chat-wechat", (source, el, _) => {
+      registerChatBlock("chat-wechat", (source, el, _) => {
         new Chat_wechat(source, el, _, this).render();
       });
-      this.registerMarkdownCodeBlockProcessor("chat-tg", (source, el, _) => {
+      registerChatBlock("chat-tg", (source, el, _) => {
         new Chat_telegram(source, el, _, this).render();
       });
       this.registerEvent(this.app.workspace.on("editor-paste", (evt, editor, info) => {
@@ -2396,6 +2441,12 @@ var ChatViewPlugin = class extends import_obsidian4.Plugin {
         handleChatImagePaste(this.app, editor, target.block, cursor, target.inside, imgFile, sourcePath);
       }));
     });
+  }
+  // 插件卸载/重载时清理，避免残留 observer 和注入的样式
+  onunload() {
+    var _a;
+    disconnectBlockWidthObserver();
+    (_a = document.getElementById("qq-chat-view-img-max-width")) == null ? void 0 : _a.remove();
   }
   // 插件设置加载后，加载配置
   loadSettings() {
